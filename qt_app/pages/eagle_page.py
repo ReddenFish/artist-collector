@@ -52,7 +52,9 @@ BUTTON_HEIGHT = 30
 CARD_PAD_X = 4
 CARD_PAD_Y = 3
 REPAIR_PATH = "/api/eagle/repair-images"
-REPAIR_DRY_TIMEOUT = 120.0
+# 只读检测实测可到 113.9s（2056 张档案预览完整解码，优化前）；线程扫描后约 22s，
+# 但低配机/磁盘繁忙时仍可能变慢，客户端给只读检测留 ≥300s 余量。服务端超时独立。
+REPAIR_DRY_TIMEOUT = 330.0
 REPAIR_REAL_TIMEOUT = 900.0
 
 
@@ -977,7 +979,7 @@ class EaglePage(BasePage):
         self._apply_repair_panel(
             "busy",
             "正在检测图片…",
-            "正在只读扫描完整作品的本地图片（约需数秒至十余秒）；不会下载、覆盖或修改任何文件。",
+            "正在只读扫描完整作品的本地图片（约需十余秒至数十秒，数据量大或磁盘繁忙时稍久）；不会下载、覆盖或修改任何文件。",
         )
         try:
             self._run_async(

@@ -1,6 +1,6 @@
 # 关注列表用户手册（Chrome 关注采集插件 + Qt 原生桌面版）
 
-> 更新：2026-12-19 08:50  
+> 更新：2026-12-19 08:50；最终交付复核：2026-12-19 12:00（docs-qa，只读；步骤无变化，真实服务最终重启 PID 3036 由 Lead 11:38:46 完成）  
 > 适用：画师收集器 Qt 原生桌面版（`画师收集器.exe` / `app\desktop.py`）  
 > 旧网页版手册保留在 [`docs/legacy-web/following.md`](legacy-web/following.md)，其中旧 `#/following` 顶部导航、旧「更新全部预览图/全部加入档案」文案与 WebView 截图只属于历史。扩展本身的详细实现与权限见 [`extension/README.md`](../extension/README.md)。
 

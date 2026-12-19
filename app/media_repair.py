@@ -35,6 +35,7 @@ import subprocess
 import tempfile
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -848,6 +849,36 @@ def _set_ref_raw(payloads: dict[Path, Any], work_lists: dict[Path, list[dict[str
 # ---------------------------------------------------------------------------
 # 主入口
 # ---------------------------------------------------------------------------
+_SCAN_THREADS_ENV = "MEDIA_REPAIR_SCAN_THREADS"
+_MAX_SCAN_WORKERS = 16
+_MIN_PARALLEL_GROUPS = 8
+
+
+def _scan_worker_count(group_count: int) -> int:
+    """为全量破图检测选择少量并发线程，保持完整 Pillow 解码语义。
+
+    代表作品预览多是数百 KB 到数 MB 的完整图片，单线程逐个解码会随档案增长
+    线性变慢；检测本身是只读且互不依赖的，所以只把 ``_inspect_media`` 放进
+    有界线程池，订单、分类和报错逻辑仍由主线程按原顺序处理。小 fixture
+    （少于 8 个唯一文件）保持串行，既有测试不产生线程调度差异。可用
+    ``MEDIA_REPAIR_SCAN_THREADS``（1–16）覆盖并发数，1 为强制串行。
+    """
+    if group_count < _MIN_PARALLEL_GROUPS:
+        return 1
+    raw = os.environ.get(_SCAN_THREADS_ENV, "").strip()
+    if raw:
+        try:
+            wanted = int(raw)
+        except (TypeError, ValueError):
+            wanted = 0
+        if wanted > 0:
+            return max(1, min(wanted, _MAX_SCAN_WORKERS, group_count))
+    cpu_count = os.cpu_count() or 4
+    if cpu_count <= 1:
+        return 1
+    return max(2, min(_MAX_SCAN_WORKERS, cpu_count, group_count))
+
+
 def repair_images(
     data_dir: Any = None,
     artist_id: Any = None,
@@ -1113,13 +1144,25 @@ def repair_images(
         desired_name[target] = desired.name
         group["desired"] = desired
 
-    # 先检测所有唯一文件，收集 broken 组。
+    # 先检测所有唯一文件，收集 broken 组。检测阶段只读且各组互不依赖：
+    # 大批量预览用有界线程池并发做完整解码，结果和统计仍按 group_order 处理。
+    groups_in_order = [groups[key] for key in group_order]
+    scan_workers = _scan_worker_count(len(groups_in_order))
+
+    def _inspect_group(group: Mapping[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        try:
+            return _inspect_media(group["target"], video_hint=group["video_hint"])
+        except Exception as exc:  # noqa: BLE001 - 单个文件异常不能中断全量检测
+            return False, "检测异常：%s" % _brief_exc(exc), {}
+
+    if scan_workers > 1:
+        with ThreadPoolExecutor(max_workers=scan_workers, thread_name_prefix="media-scan") as pool:
+            inspections = list(pool.map(_inspect_group, groups_in_order))
+    else:
+        inspections = [_inspect_group(group) for group in groups_in_order]
+
     broken_groups: list[dict[str, Any]] = []
-    for key in group_order:
-        group = groups[key]
-        target: Path = group["target"]
-        video_hint: bool = group["video_hint"]
-        healthy, reason, meta = _inspect_media(target, video_hint=video_hint)
+    for group, (healthy, reason, meta) in zip(groups_in_order, inspections):
         bucket = group["bucket"]
         _bump(bucket, "checked")
         group["meta"] = meta

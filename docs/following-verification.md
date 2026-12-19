@@ -1,6 +1,7 @@
 # Qt 关注采集与关注列表 · 独立验收报告
 
-> 验收与文档：docs-qa；更新时间：2026-12-19 09:17（Asia/Shanghai）。  
+> 验收与文档：docs-qa；更新时间：2026-12-19 09:17（Asia/Shanghai）；**最终交付状态复核：2026-12-19 12:00（docs-qa，只读）**。  
+> **最终交付状态（12:00 只读）**：真实 8788 由 Lead 11:38:46 最终重启，当前 PID 3036（不是旧 PID 21800，也不是历史 8788 的 36060）；本报告关注部分自 09:10–09:17 后未再改动，故 09:04–09:05 的只读数字/扩展 SHA/85 项 mock 证据保留为当时证据。整体 Qt 最终验收、G2 修复、最终测试与 11:43 在线快照见 [README §8](../README.md#8-交付时在线快照最终重启后) 与 [qt-verification.md](qt-verification.md) §10.7.1 末尾；当前数据仍会随用户操作变化，勿把本报告旧快照当实时值。  
 > 范围：Chrome/Edge MV3 关注采集插件 → `POST /api/following/collect` → 关注收件箱 → Qt「关注列表」/「设置」插件卡 → 加入档案 / 更新预览 / 重试 / 移除；以及对应的后端单元/集成测试。  
 > 用户手册：[following.md](following.md)；扩展说明：[../extension/README.md](../extension/README.md)；当前整套 Qt 验收：[qt-verification.md](qt-verification.md)；旧网页验收原样归档：[legacy-web/following-verification.md](legacy-web/following-verification.md)。  
 > 本报告只描述 **Qt 原生桌面版**。旧网页版的 `verify_following.py`（1218/1218）、`final_verify.py`（166/166）、旧 27 位/155 预览/85 爬虫/空收件箱等均是历史证据，报告已归档到 [`legacy-web/`](legacy-web/)；旧脚本 `tools/verify_following.py`、`tools/final_verify.py` 仍留在 `tools/` 作历史参考，**不要对当前真实库运行**，也不再用作当前发布的验收命令。

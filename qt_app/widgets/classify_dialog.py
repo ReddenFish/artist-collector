@@ -356,6 +356,10 @@ class ClassifyDialog(QDialog):
 
     @staticmethod
     def _run_key(snap: dict, state: str) -> str:
+        # 首次加载前没有旧快照：不能把空快照拼成 "|||" 之类的非空键，
+        # 否则重开对话框读到已完成任务时会被误判为“旧任务→新终态”。
+        if not isinstance(snap, dict) or not snap:
+            return ""
         run_id = str(snap.get("run_id") or "").strip()
         started = str(snap.get("started_at") or "").strip()
         if run_id or started:
@@ -735,6 +739,10 @@ class ClassifyDialog(QDialog):
         self._snap = snap
         self._state = state
         self._poll_inflight = False
+        # 新的权威快照（打开/重试加载、启动被接受、停止成功）到达后，之前
+        # 轮询失败留下的错误已过期；否则重试到终态时仍显示旧“查询失败”。
+        if source in ("start", "context", "cancel"):
+            self._poll_error = ""
 
         if running:
             # 新快照仍在运行：清掉旧的轮询错误，继续轮询。

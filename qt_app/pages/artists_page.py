@@ -56,6 +56,7 @@ class ArtistsPage(BasePage):
         self._folders_flat: list[dict] = []
 
         self._loaded = False
+        self._closed = False
         self._loading = False
         self._load_seq = 0
         self._last_loaded = 0.0
@@ -971,6 +972,14 @@ class ArtistsPage(BasePage):
             pass
         super().hideEvent(ev)
 
+    def closeEvent(self, ev) -> None:  # noqa: N802 - Qt 命名
+        self._closed = True
+        try:
+            self._dsh_timer.stop()
+        except Exception:
+            pass
+        super().closeEvent(ev)
+
     def _start_dsh_poll(self) -> None:
         if not hasattr(self, "_dsh_timer"):
             return
@@ -1106,7 +1115,7 @@ class ArtistsPage(BasePage):
         if key in self._dsh_refreshed:
             return
         try:
-            if self._loading or not self._loaded or self._closed:
+            if self._loading or not self._loaded or getattr(self, "_closed", False):
                 return
         except RuntimeError:
             return
@@ -1152,9 +1161,11 @@ class ArtistsPage(BasePage):
             return
         run_started = started or prev_started
         key = "%s|%s|%s" % (run_started or "run", finished, state)
+        # 只认“本页面亲眼见过它运行”的任务：首次轮询前处于空闲/新打开的页面直接
+        # 收到 done 快照时，第二次轮询 prev 已变成 done，不能仅凭 started_at
+        # 与上一帧相同就误判为亲历运行（否则会误报完成并触发一次无意义的静默刷新）。
         tracked = bool(
             (run_started and run_started in self._dsh_seen_running) or prev_running
-            or (run_started and run_started == prev_started)
         )
         if not tracked:
             return

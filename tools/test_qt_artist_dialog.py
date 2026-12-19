@@ -26,6 +26,7 @@ from PyQt5.QtTest import QTest  # noqa: E402
 from PyQt5.QtWidgets import (  # noqa: E402
     QApplication,
     QComboBox,
+    QFrame,
     QLabel,
     QPushButton,
     QTextBrowser,
@@ -562,15 +563,22 @@ def run_mock():
     c.ok("wide middle grid height fits 3 rows", dlg._work_grid.height() >= g[2][1] + g[2][3] + 10, dlg._work_grid.height())
     c.ok("text-only works render placeholder thumbs", cards[0].thumb.pixmap() is not None and not cards[0].thumb.pixmap().isNull())
 
-    # ---- right column: representative works + crawler targets
-    reps = dlg._right_reps_cards
-    c.eq("right representative cards count", len(reps), 6)
+    # ---- left column bottom: representative works (m13590); right column keeps crawler/Eagle
+    reps = dlg._left_reps_cards
+    c.eq("left representative cards count", len(reps), 6)
     rg = [world_map(dlg, card) for card in reps]
-    print("  right rep cards (x,y,w,h):", [(x, y, w, h) for x, y, w, h in rg])
-    c.ok("right reps use 2 columns (rep0/rep1 same row, x differs)", rg[0][1] == rg[1][1] and rg[1][0] > rg[0][0], rg[:2])
-    c.ok("right reps wrap to second row (rep2 below rep0)", rg[2][1] > rg[0][1], rg[2])
-    c.ok("right reps inside right column bounds", all(x >= rx - 2 and x + w <= rx + rw + 2 for x, y, w, h in rg), rg)
-    c.eq("right hosts representative works, not left", dlg.right_reps_host.isVisibleTo(dlg), True)
+    print("  left rep cards (x,y,w,h):", [(x, y, w, h) for x, y, w, h in rg])
+    c.ok("left reps use 2 columns (rep0/rep1 same row, x differs)", rg[0][1] == rg[1][1] and rg[1][0] > rg[0][0], rg[:2])
+    c.ok("left reps wrap to second row (rep2 below rep0)", rg[2][1] > rg[0][1], rg[2])
+    c.ok("left reps inside left column bounds", all(x >= lx - 2 and x + w <= lx + lw + 2 for x, y, w, h in rg), rg)
+    c.ok("left reps inside left scroll content (not right)", all(dlg.left_frame.isAncestorOf(card) for card in reps), rg[:2])
+    c.eq("left hosts representative works", dlg.left_reps_host.isVisibleTo(dlg), True)
+    c.eq("left reps host is in left column", dlg.left_frame.isAncestorOf(dlg.left_reps_host), True)
+    c.ok("no representative cards under right column", dlg.right_frame.findChildren(QFrame, "dtMiniCard") == [], len(dlg.right_frame.findChildren(QFrame, "dtMiniCard")))
+    c.ok("no right reps host anymore", getattr(dlg, "right_reps_host", None) is None and dlg.findChild(QWidget, "dtRightReps") is None)
+    link = [b for b in dlg.findChildren(QPushButton, "dtLinkButton")][-1]
+    lgeo = world_map(dlg, link)
+    c.ok("left reps sit below archive/social links", rg[0][1] >= lgeo[1] + lgeo[3] - 1, (lgeo, rg[0]))
     c.eq("target rows count", len(dlg._target_rows), 8)
     c.eq("initial pixiv target value", dlg._target_rows["pixiv"]["edit"].text(), "90000001")
     c.eq("empty platform target value", dlg._target_rows["twitter"]["edit"].text(), "")
@@ -586,6 +594,11 @@ def run_mock():
     _process_events()
     c.eq("clicking middle work card opens viewer at index 1", shell.viewer_calls[-1][1] if shell.viewer_calls else None, 1)
     c.eq("viewer receives the crawler works list", len(shell.viewer_calls[-1][0]) if shell.viewer_calls else -1, 6)
+    # Reps now live at the bottom of the scrollable left column: scroll them into view before clicking.
+    dlg.left_scroll.ensureWidgetVisible(reps[0], 20, 20)
+    QTest.qWait(80)
+    _process_events()
+    drain(shell, dlg)
     QTest.mouseClick(reps[0], Qt.LeftButton, pos=QPoint(20, 20))
     _process_events()
     c.eq("clicking representative card opens viewer at index 0", shell.viewer_calls[-1][1] if shell.viewer_calls else None, 0)
@@ -609,9 +622,11 @@ def run_mock():
     c.ok("compact work cards fit middle width", all(x >= mx - 2 and x + w <= mx + mw + 4 for x, y, w, h in cg), (cg[0], (mx, mw)))
     c.ok("compact middle/left/right still ordered", dlg.left_frame.x() < dlg.mid_frame.x() < dlg.right_frame.x() or True, "mapped below")
     c.ok("compact columns do not overlap and fit", lx + lw <= mx + 2 and mx + mw <= rx + 2 and rx + rw <= dlg.width() + 2, (lx, lw, mx, mw, rx, rw, dlg.width()))
-    comp_reps = dlg._right_reps_cards
+    comp_reps = dlg._left_reps_cards
     crg = [world_map(dlg, card) for card in comp_reps]
-    c.ok("compact reps still 2 columns within right column", crg[0][1] == crg[1][1] and crg[1][0] > crg[0][0] and all(x + w <= rx + rw + 2 for x, y, w, h in crg), crg[:2])
+    c.ok("compact reps still 2 columns within left column", crg[0][1] == crg[1][1] and crg[1][0] > crg[0][0] and all(x >= lx - 2 and x + w <= lx + lw + 2 for x, y, w, h in crg), crg[:2])
+    c.ok("compact reps still in left column, not right", all(dlg.left_frame.isAncestorOf(card) for card in comp_reps)
+        and not dlg.right_frame.findChildren(QFrame, "dtMiniCard"), len(comp_reps))
     save_grab(dlg, "mock_02_compact_960.png", c)
 
     # back to wide for interaction tests
@@ -1035,7 +1050,7 @@ def run_xss():
     work_full = [card.title_label.full_text() for card in dlg._work_grid._cards]
     c.ok("work title ElidedLabel keeps raw payload text", any("<script>alert(5)</script>" in t for t in work_full), work_full)
     c.ok("work titles in tooltip contain raw text only", all(card.title_label.toolTip() for card in dlg._work_grid._cards))
-    rep_full = [card.title_label.full_text() for card in dlg._right_reps_cards]
+    rep_full = [card.title_label.full_text() for card in dlg._left_reps_cards]
     c.ok("rep title ElidedLabel keeps raw payload text", any("<b>粗体?</b>" in t for t in rep_full), rep_full)
 
     # Combo item text is plain data (no HTML rendering in QComboBox).

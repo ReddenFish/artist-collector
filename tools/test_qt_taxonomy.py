@@ -26,7 +26,7 @@ from PyQt5.QtWidgets import QApplication, QLabel, QPushButton
 from qt_app.api import ApiError
 from qt_app.pages.artists_page import ArtistsPage
 from qt_app.widgets.artist_dialog import ArtistDetailDialog
-from qt_app.widgets.detail_parts import parse_pixiv_target, parse_twitter_target
+from qt_app.widgets.detail_parts import normalize_target
 from qt_app.widgets.classify_dialog import ClassifyDialog
 from test_qt_artist_dialog import (
     ART_ID, Check, DummyImages, FakeAPI, FakeShell, _process_events, drain, settle,
@@ -183,6 +183,8 @@ def make_detail(api, workdir):
     shell = FakeTaxShell(api)
     dlg = ArtistDetailDialog(api, api.artist_data["id"], artist=deepcopy(api.artist_data),
                              shell=shell, images=shell.images, data_dir=str(workdir))
+    # 详情弹窗是真实可见窗口：inline error 的 isVisible() 只有在 show 后才有意义。
+    dlg.show()
     drain(shell, dlg)
     pump(shell, dlg)
     return dlg, shell
@@ -218,7 +220,9 @@ def click_chip(dlg, label):
 # ---------------------------------------------------------------------------
 def run_detail(checks, app):
     with tempfile.TemporaryDirectory(prefix="tax_test_") as tmp:
-        api = FakeTaxAPI()
+        # FakeAPI 默认 sub_tags 含「厚涂」（旧用例用），本段按“人物插画 + 日系”的
+        # 已保存草稿验证预选/取消，因此显式覆盖；style_tags 仍保留旧夹具值。
+        api = FakeTaxAPI(artist_overrides={"sub_tags": ["人物插画", "日系"]})
         dlg, shell = make_detail(api, tmp)
         try:
             checks.ok("detail opened with taxonomy loaded", dlg._tax_loaded and not dlg._tax_loading)
@@ -372,7 +376,7 @@ def run_detail(checks, app):
             dlg.close(); _process_events()
 
         # 3) Failure rollback (fresh dialog).
-        api2 = FakeTaxAPI()
+        api2 = FakeTaxAPI(artist_overrides={"sub_tags": ["人物插画", "日系"]})
         dlg2, shell2 = make_detail(api2, tmp)
         try:
             click_chip(dlg2, "厚涂")
@@ -461,7 +465,8 @@ def run_detail(checks, app):
             # Literal HTML input must be rejected, not rendered.
             edit.setText("<script>x</script>"); dlg5.findChild(QPushButton, "dtTaxAddCustomBtn").click(); _process_events()
             checks.ok("script input rejected as plain validation error", dlg5.tax_error_label.isVisible()
-                      and "<script>" in dlg5.tax_error_label.text() and "普通文字" in dlg5.tax_error_label.text())
+                      and "不能包含" in dlg5.tax_error_label.text() and "普通文字" in dlg5.tax_error_label.text()
+                      and "<script>" not in dlg5._tax_draft_subs, dlg5.tax_error_label.text())
             # Save literal custom item from server; PATCH body keeps raw string, no style_tags.
             dlg5.tax_save_btn.click(); pump(shell5, dlg5, ms=15, rounds=4)
             body = api5.of("patch")[-1][2] if api5.of("patch") else {}
@@ -552,6 +557,7 @@ def run_classify(checks, app):
         checks.ok("close sets closed & stops timer", dlg._closed and not dlg._poll_timer.isActive())
         checks.eq("close does not cancel backend", len(api.classify_cancel_calls), 0)
         dlg2 = make_classify(api, shell)
+        dlg2.dataChanged.connect(lambda: setattr(dlg2, "_dc_n", getattr(dlg2, "_dc_n", 0) + 1))
         try:
             checks.ok("reopen recovers running state", dlg2._state == "running" and dlg2._snap.get("processed") == 120)
             checks.ok("recovered controls: disabled start, visible cancel", not dlg2._start_btn.isEnabled()
@@ -571,7 +577,10 @@ def run_classify(checks, app):
             checks.ok("current hidden on done", not dlg2._current_text.isVisible())
             checks.ok("message shown on done", "已完成自动分类" in dlg2._message_text.text() and dlg2._message_text.isVisible())
             checks.ok("poll timer stopped on done", not dlg2._poll_timer.isActive())
-            checks.ok("cancel hidden; start enabled", not dlg2._cancel_btn.isVisible() and dlg2._start_btn.isEnabled())
+            # 快照里未分类/待补均为 0：没有可处理对象，按真实语义禁用开始按钮
+            # （与重开终态时的 “start disabled pending 0” 保持一致）。
+            checks.ok("cancel hidden; start disabled when pending 0",
+                      not dlg2._cancel_btn.isVisible() and dlg2._start_btn.isEnabled() is False)
             checks.eq("start label after pending cleared", dlg2._start_btn.text(), "开始自动分类")
             comp = [t for t, k, _m in shell.toasts[since:] if "DSH 自动分类完成" in t]
             checks.eq("completion toast once", len(comp), 1)
@@ -594,7 +603,7 @@ def run_classify(checks, app):
             checks.ok("terminal open does not loop-poll", not dlg3._poll_timer.isActive())
             checks.eq("terminal open only reads context", len(api.of("post", "/api/classify/run")), 1)
             checks.ok("terminal controls: start disabled pending 0", not dlg3._start_btn.isEnabled())
-            checks.eq("terminal emits no dataChanged", getattr(dlg3, "_dc_n", 0), 0)
+            checks.ok("terminal emits no dataChanged", not getattr(dlg3, "_emitted_keys", set()))
         finally:
             dlg3.close(); _process_events()
 
@@ -641,6 +650,7 @@ def run_classify(checks, app):
         api_c = FakeTaxAPI()
         shell_c = FakeTaxShell(api_c)
         dc = make_classify(api_c, shell_c)
+        dc.dataChanged.connect(lambda: setattr(dc, "_dc_n", getattr(dc, "_dc_n", 0) + 1))
         try:
             conflict_snap = running_snap(7, started="2026-12-19T10:20:00+08:00")
             api_c.classify_run_error = ApiError("已有 DSH 自动分类任务正在进行中。", 409, "classify_conflict", payload=conflict_snap)
@@ -657,6 +667,9 @@ def run_classify(checks, app):
                                               "failed": 1, "skipped": 0, "started_at": "2026-12-19T10:20:00+08:00",
                                               "finished_at": "2026-12-19T10:21:00+08:00", "current": "",
                                               "message": "已停止：已处理 7/199 位。"}
+            # 取消后页面会重新读取一次 status；真实后端此时返回 cancelled 快照，
+            # fake 也必须同步，否则会读到开始时的 running/旧 idle 快照。
+            api_c.classify_snap = deepcopy(api_c.classify_cancel_response)
             api_c.categories_payload.update({"unclassified": 192, "classified": 270})
             since2 = len(shell_c.toasts)
             dc._cancel_btn.click(); drain(shell_c, dc); pump(shell_c, dc, ms=20, rounds=4)
@@ -752,9 +765,11 @@ def run_page(checks, app, tmp):
         checks.ok("page switches poll timer to 2s", page._dsh_timer.interval() == 2000)
         checks.ok("seen_running recorded", started in page._dsh_seen_running)
         p_st = page._dsh_status_label.mapTo(page, QPoint(0, 0))
-        checks.ok("running status fits between count and button @1440", p_st.x() >= p_cnt.x() + page._count_label.width() - 2
+        # 状态标签显示后标题行会重新排布（count/status 左移），必须用显示后的几何。
+        p_cnt_run = page._count_label.mapTo(page, QPoint(0, 0))
+        checks.ok("running status fits between count and button @1440", p_st.x() >= p_cnt_run.x() + page._count_label.width() - 2
                   and p_st.x() + page._dsh_status_label.width() <= p_btn.x() + 2,
-                  (p_cnt.x(), p_st.x(), page._dsh_status_label.width(), p_btn.x()))
+                  (p_cnt_run.x(), page._count_label.width(), p_st.x(), page._dsh_status_label.width(), p_btn.x()))
         shot(page, "artists_page_dsh_running_mock_1440.png", checks)
         api.classify_snap = running_snap(140, started=started)
         page._poll_dsh_status(); drain(shell, page); _process_events()
@@ -785,6 +800,14 @@ def run_page(checks, app, tmp):
         page._poll_dsh_status(); drain(shell, page); pump(shell, page, ms=10, rounds=2)
         checks.eq("duplicate terminal poll: no extra toast", len([1 for t, _k, _m in shell.toasts[since:] if "DSH 自动分类完成" in t]), 1)
         checks.eq("duplicate terminal poll: no extra artists read", len(api.of("get", "/api/artists")), artists_after)
+        # 第二次连续轮询同一终态：仍不重复刷新，且不得出现 _closed/回调异常
+        #（Lead/app-ui 已修 artists_page._closed；这里做页面级回归）。
+        page._poll_dsh_status(); drain(shell, page); pump(shell, page, ms=10, rounds=2)
+        checks.eq("second duplicate terminal poll: no extra toast",
+                  len([1 for t, _k, _m in shell.toasts[since:] if "DSH 自动分类完成" in t]), 1)
+        checks.eq("second duplicate terminal poll: no extra artists read", len(api.of("get", "/api/artists")), artists_after)
+        checks.ok("page DSH polls: no callback errors / AttributeError", not getattr(shell, "callback_errors", []),
+                  getattr(shell, "callback_errors", []))
 
         # hide stops timer; show restarts.
         page.hide(); _process_events()
@@ -839,6 +862,12 @@ def run_page(checks, app, tmp):
 # 4) detail_parts URL hardening regressions (new-features-qa bug report)
 # ---------------------------------------------------------------------------
 def run_links(checks):
+    def parse_twitter_target(raw):
+        return normalize_target("twitter", raw)
+
+    def parse_pixiv_target(raw):
+        return normalize_target("pixiv", raw)
+
     bad_tw = [
         "https://x.com/i/user/12345",
         "x.com/i/user/12345",

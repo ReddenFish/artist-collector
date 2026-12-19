@@ -372,6 +372,27 @@ def write_works(data_dir, artist, works):
     return target
 
 
+def strip_profile_previews(path):
+    """隔离副本中清空画师档案的 representative_works 预览引用。
+
+    task-23 起 media_repair 也扫描 curated/imported 画师的 representative_works；
+    本路由测试只复制两份 JSON、不复制真实 images 树，因此默认全量实际修复若保留真实
+    预览引用，会把 2000+ 个缺失预览误当坏图并尝试走外网重下。本函数只修改隔离副本，
+    让本文件继续专注验证 crawler works fixture 的路由行为；画师档案预览扫描由
+    tools/test_media_repair.py 的受控 profile fixture 单独覆盖。
+    """
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    artists = doc.get("artists") if isinstance(doc, dict) else None
+    stripped = 0
+    if isinstance(artists, list):
+        for artist in artists:
+            if isinstance(artist, dict) and isinstance(artist.get("representative_works"), list):
+                artist["representative_works"] = []
+                stripped += 1
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    return stripped
+
+
 def staging_leftovers(data_dir):
     found = []
     for p in Path(data_dir).rglob("*"):
@@ -432,6 +453,7 @@ def main():
             src_file = REAL_DATA / sub / name
             if src_file.is_file():
                 shutil.copy2(src_file, data_dir / sub / name)
+                strip_profile_previews(data_dir / sub / name)
             else:
                 (data_dir / sub / name).write_text(json.dumps({"artists": []}, ensure_ascii=False), encoding="utf-8")
         settings = dict(real_settings_before or {})

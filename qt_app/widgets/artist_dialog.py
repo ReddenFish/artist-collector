@@ -86,6 +86,7 @@ QLabel#dtProfileName { color: $text; font-size: 19px; font-weight: 700; backgrou
 QLabel#dtBio { color: $text2; font-size: 12.5px; background: transparent; }
 QLabel#dtEmptyLine { color: $dim; font-size: 12px; background: transparent; }
 QLabel#dtFolderHint, QLabel#dtTargetHint { background: transparent; }
+QWidget#dtLeftReps, QWidget#dtLeftRow { background: transparent; }
 
 QLabel[dtRole="section"] { color: $muted; font-size: 11.5px; font-weight: 600; background: transparent; }
 QLabel[dtRole="hint"] { color: $muted; font-size: 11.5px; background: transparent; }
@@ -769,7 +770,7 @@ class ArtistDetailDialog(QDialog):
         self._bio_full_text = ""
         self._mini_cards: list[MiniWorkCard] = []
         self._rep_works: list[dict] = self._extract_reps(self.artist)
-        self._right_reps_cards: list[MiniWorkCard] = []
+        self._left_reps_cards: list[MiniWorkCard] = []
         self._work_grid: Optional[WorkGrid] = None
         self._flag_buttons: dict[str, QPushButton] = {}
 
@@ -837,7 +838,6 @@ class ArtistDetailDialog(QDialog):
         self._render_left(reset_scroll=True)
         self._left_built = True
         self._render_middle(reset_scroll=True)
-        self._render_right_reps()
         self._update_controls()
         self._refresh_eagle_ui()
 
@@ -1256,14 +1256,6 @@ class ArtistDetailDialog(QDialog):
         brow.addWidget(self.eagle_unlink_btn)
         self.right_layout.addLayout(brow)
 
-        # ---- 代表作（右下角，位于爬虫/图片管理与 Eagle 之后）----
-        self.right_reps_host = QWidget(self.right_content)
-        self.right_reps_host.setObjectName("dtRightReps")
-        self.right_reps_layout = QVBoxLayout(self.right_reps_host)
-        self.right_reps_layout.setContentsMargins(0, 0, 0, 0)
-        self.right_reps_layout.setSpacing(10)
-        self.right_reps_host.setVisible(False)
-        self.right_layout.addWidget(self.right_reps_host)
         self.right_layout.addStretch(1)
 
     def _apply_responsive_widths(self) -> None:
@@ -1287,7 +1279,6 @@ class ArtistDetailDialog(QDialog):
         self._compact_layout = tier
         if changed and self._left_built and not self._closed:
             self._render_left()
-            self._render_right_reps()
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
@@ -1344,6 +1335,9 @@ class ArtistDetailDialog(QDialog):
         self._flag_buttons = {}
         self._bio_label = None
         self._bio_full_text = ""
+        self.left_reps_host = None
+        self.left_reps_layout = None
+        self._left_reps_cards = []
         # 旧控件随 clear_layout 销毁：同步清空引用，避免回调误用悬空对象。
         self.tax_main_combo = None
         self.tax_chips_host = None
@@ -1378,8 +1372,10 @@ class ArtistDetailDialog(QDialog):
         info.setSpacing(6)
         name_lab = _plain_label(name, "dtProfileName", wrap=True, selectable=False)
         info.addWidget(name_lab)
-        prow = QHBoxLayout()
-        prow.setSpacing(6)
+        # 窄屏（960）左栏仅 276px：平台徽章 + 长 ID 若横排会把左栏撑到 312px，
+        # 导致滚动区横向溢出、代表作两列被拉出左栏边界。紧凑态改为上下两行。
+        prow = QVBoxLayout() if compact else QHBoxLayout()
+        prow.setSpacing(4 if compact else 6)
         if platform:
             chip = _plain_label(platform_label(platform), "dtPlatformChip", wrap=False)
             chip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
@@ -1389,7 +1385,8 @@ class ArtistDetailDialog(QDialog):
             idlab = _plain_label(pid, "dtIdLabel", wrap=False)
             idlab.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
             prow.addWidget(idlab)
-        prow.addStretch(1)
+        if not compact:
+            prow.addStretch(1)
         info.addLayout(prow)
         info.addStretch(1)
         hl.addLayout(info, 1)
@@ -1496,7 +1493,9 @@ class ArtistDetailDialog(QDialog):
                 b.setCursor(Qt.PointingHandCursor)
                 b.setToolTip(url + "\n（点击在浏览器打开；右键或聚焦后 Ctrl+C 可复制链接）")
                 b.setAccessibleName("打开链接：" + label + " " + host)
-                b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                # 链接按钮的文字长度不可控（用户可粘贴任意 URL）；横向 Ignored 允许
+                # 按钮在窄左栏内收缩，避免把整列最小宽度撑过 960 视口。
+                b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 b._copy_url = url  # type: ignore[attr-defined]
                 b.setContextMenuPolicy(Qt.CustomContextMenu)
                 b.customContextMenuRequested.connect(
@@ -1504,6 +1503,16 @@ class ArtistDetailDialog(QDialog):
                 )
                 b.clicked.connect(lambda _checked=False, u=url: self._open_link(u))
                 self.left_body.addWidget(b)
+
+        # ---- 代表作（左栏底部：档案/链接下方，用户 m13590 / README 168-172）----
+        self.left_reps_host = QWidget(self.left_content)
+        self.left_reps_host.setObjectName("dtLeftReps")
+        self.left_reps_layout = QVBoxLayout(self.left_reps_host)
+        self.left_reps_layout.setContentsMargins(0, 0, 0, 0)
+        self.left_reps_layout.setSpacing(10)
+        self.left_reps_host.setVisible(False)
+        self.left_body.addWidget(self.left_reps_host)
+        self._render_left_reps()
 
         self.left_body.addStretch(1)
         self._populate_folder_combo()
@@ -2566,7 +2575,6 @@ class ArtistDetailDialog(QDialog):
         self._sync_poll_timer()
         self._render_left(reset_scroll=bool(initial))
         self._render_middle(reset_scroll=bool(initial))
-        self._render_right_reps()
         self._refresh_eagle_ui()
         self._update_controls()
         if initial:
@@ -2683,21 +2691,22 @@ class ArtistDetailDialog(QDialog):
             pass
         self._load_visible_works()
 
-    def _render_right_reps(self) -> None:
-        """右下角「代表作」：缩略图网格，点击用图片查看器打开代表作品。"""
-        if self._closed or not hasattr(self, "right_reps_layout"):
+    def _render_left_reps(self) -> None:
+        """左栏底部「代表作」（档案/链接下方，m13590）：缩略图网格，点击查看代表作品。"""
+        if self._closed or self.left_reps_host is None or self.left_reps_layout is None:
             return
-        clear_layout(self.right_reps_layout)
-        self._right_reps_cards = []
+        clear_layout(self.left_reps_layout)
+        cards: list[MiniWorkCard] = []
+        self._left_reps_cards = cards
         reps = self._rep_works or self._extract_reps(self.artist)
         try:
-            self.right_reps_host.setVisible(bool(reps))
+            self.left_reps_host.setVisible(bool(reps))
         except Exception:
             pass
         if not reps:
             return
-        head = QWidget(self.right_reps_host)
-        head.setObjectName("dtRightRow")
+        head = QWidget(self.left_reps_host)
+        head.setObjectName("dtLeftRow")
         hl = QHBoxLayout(head)
         hl.setContentsMargins(0, 2, 0, 0)
         hl.setSpacing(6)
@@ -2707,14 +2716,14 @@ class ArtistDetailDialog(QDialog):
         hint = _plain_label("%d 件 · 点击查看大图" % len(reps), wrap=False)
         hint.setProperty("dtRole", "hint")
         hl.addWidget(hint)
-        self.right_reps_layout.addWidget(head)
+        self.left_reps_layout.addWidget(head)
 
         width = self.width()
-        right_w = 420 if width >= 1320 else (326 if width < self.COMPACT_BELOW else 360)
-        inner = max(150, right_w - 2 - 10 - 16 - 12)  # 边框 + 滚动条 + 左右边距
-        mini_w = max(112, min(184, (inner - 8) // 2))
-        rw = QWidget(self.right_reps_host)
-        rw.setObjectName("dtRightRow")
+        left_w = 380 if width >= 1320 else (276 if width < self.COMPACT_BELOW else 320)
+        inner = max(150, left_w - 2 - 10 - 22)  # 边框 + 滚动条 + 左右边距
+        mini_w = max(104, min(184, (inner - 8) // 2))
+        rw = QWidget(self.left_reps_host)
+        rw.setObjectName("dtLeftRow")
         grid = QGridLayout(rw)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(8)
@@ -2722,11 +2731,11 @@ class ArtistDetailDialog(QDialog):
         for i, work in enumerate(reps[:6]):
             card = MiniWorkCard(self.images, work, i, self._open_rep, mini_w, rw)
             grid.addWidget(card, i // 2, i % 2, Qt.AlignLeft | Qt.AlignTop)
-            self._right_reps_cards.append(card)
+            cards.append(card)
         grid.setColumnStretch(0, 0)
         grid.setColumnStretch(1, 0)
-        self.right_reps_layout.addWidget(rw)
-        for card in self._right_reps_cards:
+        self.left_reps_layout.addWidget(rw)
+        for card in cards:
             card.load_image()
 
     def _open_rep(self, index: int) -> None:

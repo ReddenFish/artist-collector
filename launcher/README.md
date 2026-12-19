@@ -4,7 +4,7 @@
 
 日常使用：**双击根目录 `画师收集器.exe`，或桌面 / 开始菜单的「画师收集器」快捷方式**。不再需要运行任何脚本；旧的 `画师收集器.vbs`、`start.ps1` 仅为兼容保留，已不是默认入口。`app\desktop.py` 现在打开的是 **Qt 原生窗口**（`qt_app`），不使用 WebView2/浏览器页面，也**不提供网页 devtools**。
 
-> 本文件只负责启动器；项目整体说明见根 `README.md`。下文测试矩阵/历史日志中的 WebView 页面、桌面 PID、27/155 等数字是旧网页版当时的记录，仅作时间线；当前产物与用法以本节及 `--check` 实测为准。
+> 本文件只负责启动器；项目整体说明见根 `README.md`。下文测试矩阵/历史日志中的 WebView 页面、桌面 PID、27/155 等数字是旧网页版当时的记录，仅作时间线；当前产物与用法以本节及 `--check` 实测为准。 **11:52–12:00 最终核对**：当前 exe 仍为 54,272 bytes、mtime 08:39:55、SHA256 `bb2023c6…`；11:42:06 新 exe 以 `reuse backend pid=3036` 启动 Qt（当时 pythonw PID 14348），该窗口已于 11:46:05 由用户正常关闭（历史事件）；真实后端 11:38:46 最终重启为 PID 3036。本文历史章节的 PID 26864/30144/46340、227/461 位、旧 SHA `62ca3129…` 均非当前运行值。
 
 ## 1. 当前产物（2026-12-19 08:39:55 写盘 / 08:40 构建记录，最终 Qt 构建）
 
@@ -182,15 +182,15 @@ python tools\build_launcher.py --csc <csc.exe>  # 显式指定 csc（也支持�
 ### 7.1 最终产物静态/冒烟检查
 
 ```powershell
-Get-FileHash .\画师收集器.exe -Algorithm SHA256   # 当前 62ca3129…（见上）
+Get-FileHash .\画师收集器.exe -Algorithm SHA256   # 当前 bb2023c6…（见上）
 (Get-Item .\画师收集器.exe).Length                # 54272
 python tools\build_launcher.py --verify-only      # PE/资源/版本校验 + --check；当前 exit 0
 .\画师收集器.exe --check                          # 当前 exit 0，输出见 §3
 ```
 
-`--verify-only` 期望摘要：MZ [ok]、PE 签名 @ 0x80 [ok]、PE32、Machine 0x014c I386（AnyCPU-IL）、Subsystem 2 WINDOWS_GUI、CLI DataDirectory[14] 存在、资源 `RT_ICON=6, RT_GROUP_ICON=1, RT_VERSION=1, RT_MANIFEST=1`、版本 `1.0.0.0`、FileDescription/ProductName=`画师收集器`、`--check` 退出码 0。PE 由构建脚本按 PE/COFF 结构独立解析（非仅看扩展名或 MZ 头）。**最终复核（2026-12-19 04:20）：`--verify-only` exit 0、打印“校验通过。”、SHA256 保持 `62ca3129…`；`--verify-only --skip-smoke` 也 exit 0。**
+`--verify-only` 期望摘要：MZ [ok]、PE 签名 @ 0x80 [ok]、PE32、Machine 0x014c I386（AnyCPU-IL）、Subsystem 2 WINDOWS_GUI、CLI DataDirectory[14] 存在、资源 `RT_ICON=6, RT_GROUP_ICON=1, RT_VERSION=1, RT_MANIFEST=1`、版本 `1.0.0.0`、FileDescription/ProductName=`画师收集器`、`--check` 退出码 0。PE 由构建脚本按 PE/COFF 结构独立解析（非仅看扩展名或 MZ 头）。**旧构建复核（2026-12-19 04:20，旧哈希 `62ca3129…`；非当前产物）：`--verify-only` exit 0、打印“校验通过。”、SHA256 保持 `62ca3129…`；`--verify-only --skip-smoke` 也 exit 0。**
 
-实测命令与结果（2026-12-19，最终产物/最终构建前同代码）：
+实测命令与结果（**历史记录：2026-12-19 04:16–04:20 的旧构建，SHA256 `62ca3129…` 为旧值**；最新 08:39–08:40 构建的当前哈希与 `--check` 见 §1 和 §3）：
 
 | 检查 | 结果 |
 | --- | --- |
@@ -201,8 +201,8 @@ python tools\build_launcher.py --verify-only      # PE/资源/版本校验 + --c
 | `.\画师收集器.exe --check --bogus` | exit 2；`参数错误`；不弹窗不启动 |
 | `.\画师收集器.exe --port 0 --check` / `--port abc` | exit 2；`--port 端口无效` |
 | `.\画师收集器.exe --help` | exit 0；打印完整用法/退出码 |
-| `python tools\build_launcher.py`（最终） | exit 0；产物 54,272 bytes，SHA256 `62ca3129…`；`--check` 冒烟 0 |
-| `python tools\build_launcher.py --verify-only`（及 `--skip-smoke`） | exit 0、`校验通过。`；SHA256 仍为 `62ca3129…` |
+| `python tools\build_launcher.py`（历史 04:16 构建；旧 SHA 为历史值） | exit 0；产物 54,272 bytes，SHA256 `62ca3129…`；`--check` 冒烟 0 |
+| `python tools\build_launcher.py --verify-only`（及 `--skip-smoke`） | exit 0、`校验通过。`；SHA256 仍为旧值 `62ca3129…`（非当前产物；当前见 §1） |
 | 真实 `.\画师收集器.exe --backend-only` | exit 0、0.110s 返回；见 7.3 |
 | 隔离移动目录 + 空格 + 中文的 `--check`/启动 | 全部通过；见 7.2 |
 | 临时构建目录回退图标 / 复用项目图标 / `--verify-only` | 全部通过；见 7.4 |
@@ -221,15 +221,15 @@ python tools\build_launcher.py --verify-only      # PE/资源/版本校验 + --c
 - 移动根缺 `desktop.py` → `--check` exit 2（desktop `[NOT FOUND]`）；缺 Python → `--check` exit 2（pythonw/python `[NOT FOUND]`）。均无弹窗。
 - 说明：PowerShell `Start-Process`/Python `subprocess` 的输出管道会被 pythonw 子进程继承，用 `capture_output` 测“启动器立即返回”会误等子进程；测试应以 DEVNULL 或重定向到文件。这是测试方法注意事项，不是启动器阻塞。
 
-### 7.3 真实启动：`--backend-only` 不重复启动后端（最终代码）
+### 7.3 真实启动：`--backend-only` 不重复启动后端（最终代码）（**历史记录：04:xx 旧构建、当时 PID 26864/30144；2026-12-19 08:40 最新产物 `--check` 为 PID 46340、461 位，见 §1**）
 
 启动前真实进程：`python.exe -u app/server.py --port 8788`（PID **26864**，监听 8788）；`pythonw.exe G:\画师收集器\app\desktop.py --port 8788`（PID **30144**，桌面窗口已存在）；Eagle、用户 Chrome 等未触碰。
 
 在真实根以 `Popen(DEVNULL)` 运行 `画师收集器.exe --port 8788 --backend-only`：启动器 **exit 0、0.110s 返回**。`launcher-exe.log` 新增 `launch desktop.py | engine=…\pythonw.exe (pythonw) | windowed=true | cwd=G:\画师收集器 | args=G:\画师收集器\app\desktop.py --port 8788 --backend-only`、`started desktop.py pid=43984 | launcher exits immediately (does not wait for window)`。`desktop.log` 新增 `reuse backend pid=26864 port=8788`、`backend ready pid=26864 artists=227`：desktop 的 `--backend-only` 临时 helper（43984）发现 8788 已由 26864 服务后复用并自行退出。
 
-启动后快照：python/pythonw 进程仍只有 26864 与 30144（PID、命令行一致）；8788 监听 owner 仍为 26864；无 8799/8798 监听；30144 窗口仍在（MainWindowHandle 非零，标题「画师收集器」）；**没有新增或重复的后端 server**，没有动/关用户当前窗口。结论：exe → pythonw → desktop.py 真实链路正常，且 `--backend-only` 复用既有后端。
+启动后快照：python/pythonw 进程仍只有 26864 与 30144（PID、命令行一致）；8788 监听 owner 仍为 26864；无 8799/8798 监听；30144 窗口仍在（MainWindowHandle 非零，标题「画师收集器」）；**没有新增或重复的后端 server**，没有动/关当时用户窗口。结论：exe → pythonw → desktop.py 真实链路正常，且 `--backend-only` 复用既有后端。
 
-**未做的验证（如实声明）**：没有在用户当前真实桌面执行“无参数默认启动/真实双击”。因为 30144 的窗口已在运行，默认启动由 `desktop.py` 打开新 WebView 窗口，会在用户桌面新增窗口，且需要关闭自己新开的窗口才能不留痕迹，故按最小影响原则未做；无参数 → pythonw → `--port 8788` 启动链路已由 §7.2 的隔离 stub 覆盖，`--check` 与 `--backend-only` 已用真实 exe、真实 Python、真实后端验证。若要最终确认“双击后窗口出现/复用”，请在一个方便的时间由用户或 Lead 双击一次，并可把结果补充到验收记录。
+**未做的验证（如实声明）**：没有在用户当前真实桌面执行“无参数默认启动/真实双击”。因为当时 30144 的窗口已在运行，默认启动由 `desktop.py` 打开新 WebView 窗口，会在用户桌面新增窗口，且需要关闭自己新开的窗口才能不留痕迹，故按最小影响原则未做；无参数 → pythonw → `--port 8788` 启动链路已由 §7.2 的隔离 stub 覆盖，`--check` 与 `--backend-only` 已用真实 exe、真实 Python、真实后端验证。若要最终确认“双击后窗口出现/复用”，请在一个方便的时间由用户或 Lead 双击一次，并可把结果补充到验收记录。
 
 ### 7.4 构建脚本的分支覆盖（临时构建目录测试）
 
@@ -249,7 +249,7 @@ python tools\build_launcher.py --verify-only      # PE/资源/版本校验 + --c
 5. **Python 发现的实机覆盖有限**：真实环境只验证了 `%LOCALAPPDATA%\Programs\Python\Python310\pythonw.exe` 与 `ARTIST_COLLECTOR_PYTHON` 覆盖为 `python.exe`；注册表/PATH/其他版本目录/硬编码已知用户路径等是代码中的后备候选，未在每台机器/每种安装布局上逐一实测。`ARTIST_COLLECTOR_PYTHON` 指向不存在路径时**故意不自动回退**。非 `mimsd` 用户不会命中硬编码已知路径，但可通过 LOCALAPPDATA/注册表/PATH 命中。
 6. **启动器不等后端就绪**：正常启动 exit 0 只代表已经成功创建 `desktop.py` 进程；窗口/后端是否最终就绪看 desktop.py 自身日志与 `--check`。正常启动不做健康探测（避免与 desktop.py 的启动流程竞争）。
 7. **健康检查判定**：仅看目标端口 `/api/health` 的 HTTP 200 + JSON 字段正则匹配（`"ok": true` 与预期 `service`），超时 1.5s 固定、不可用参数调整；非 HTTPS、不支持 IPv6 `::1`；移动了后端端口时用 `--port` 同步指定。
-8. **真实无参默认启动（窗口复用/新开行为）未在活桌面做**：见 §7.3；`desktop.py` 既有的健康复用逻辑未由本轮修改或重新验收窗口级行为；用户当前桌面 PID 30144 与后端 26864 全程保留未动。真实默认双击由用户/Lead 最终目视确认最稳妥。
+8. **真实无参默认启动（窗口复用/新开行为）未在活桌面做**：见 §7.3；`desktop.py` 既有的健康复用逻辑未由本轮修改或重新验收窗口级行为；当时用户桌面 PID 30144 与后端 26864 全程保留未动。真实默认双击由用户/Lead 最终目视确认最稳妥。
 9. **登录自启**未通过真实注销/重新登录触发验收；任务注册状态与动作已回读，动作命令已真实运行。若系统策略/优化工具禁用计划任务，自启不会生效，可在登录后双击 exe 或手动重跑安装脚本。
 10. **`start.ps1` / `install_autostart.ps1`** 在 Windows PowerShell 5.1 环境实测（AST/实际运行/隔离 stub），未在 PowerShell 7 或禁用脚本执行策略的机器上实测；脚本带 BOM。若组织策略禁止脚本，直接双击 exe 不受影响（执行策略只约束 `.ps1`）。
 11. **旧入口**：`画师收集器.vbs` 未改，仍依赖 `pythonw` 与脚本方式；`stop.ps1` 未改且未纳入本轮回归；根 `README.md` 的入口/文件树/自启说明由文档负责人更新，若仍显示旧流程以本文件和当前快捷方式为准。
