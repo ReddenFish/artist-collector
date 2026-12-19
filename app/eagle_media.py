@@ -15,7 +15,9 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -373,22 +375,366 @@ def add_local_work_to_eagle(
     folder_id: str,
     *,
     timeout: float = 60.0,
+    data_dir: Any = None,
+    info_timeout: float = 25.0,
 ) -> Dict[str, Any]:
-    """用 eagle_sync.build_item + add_from_path 把临时本地图片加入 Eagle。"""
+    """用 eagle_sync.build_item + add_from_path 把临时本地图片加入 Eagle。
+
+    Eagle 的 ``item/add`` 会先返回条目 id、后异步把媒体文件写入 ``images/<id>.info``。
+    爬虫上传的是临时下载图，若在落盘前就清理临时图，Eagle 会留下「找不到文件」的
+    空壳条目。因此这里等 ``.info`` 目录真正出现媒体文件后才返回。
+    同 id 的 live 空壳会先回收并清掉残留目录再重建；回收站残留先尝试恢复，
+    恢复后媒体仍不可用则回收后重建。``reused=True`` 表示复用了原本就健康的条目。
+    """
     folder_id = validate_folder_id(folder_id)
     image = Path(image_path)
     if not image.is_file():
         raise EagleMediaError(404, "crawler_image_missing", "待上传 Eagle 的本地图片不存在：%s" % image)
     try:
         es = _eagle_sync_module()
+        library = discover_library_path(data_dir=data_dir)
         item_id = str(work.get("eagle_item_id") or "").strip() or None
         wanted = es.build_item(artist, work, folder_id=folder_id, item_id=item_id)
-        live = es.add_from_path(image, wanted, timeout=timeout)
-        return {"item_id": str(live.get("id") or wanted.get("id") or ""), "live": live, "wanted": wanted}
+        target_id = str(wanted.get("id") or item_id or "")
+        if not target_id:
+            raise EagleMediaError(503, "eagle_unavailable", "Eagle 条目缺少有效 id。")
+
+        # 1) 已存在且健康：直接复用（并确保归属目标文件夹）。
+        live = _reuse_item_if_ready(target_id, folder_id, data_dir=data_dir, library=library)
+        if live is not None:
+            return {
+                "item_id": target_id, "live": live, "wanted": wanted,
+                "media_ready": True, "reused": True,
+            }
+
+        # 1b) 全库去重：Eagle 会在任意文件夹/未分类里按 URL/图片识别重复并弹窗阻塞。
+        #     先按作品 URL 查询整库；命中健康旧条目时复用它，并把目标文件夹并入 folders。
+        work_url = str(wanted.get("website") or work.get("url") or work.get("website") or "").strip()
+        if work_url:
+            for found in find_eagle_items_by_url(work_url, timeout=6.0):
+                found_id = str(found.get("id") or "").strip()
+                if not found_id or found_id == target_id:
+                    continue
+                live_found = _reuse_item_if_ready(found_id, folder_id, data_dir=data_dir, library=library)
+                if live_found is None:
+                    continue
+                # 目标 id 若之前失败留下空壳，顺手回收；不影响刚复用的旧条目。
+                existing_target, _target_ok = _get_eagle_item_checked(target_id)
+                if existing_target is not None and not _item_has_media(target_id, data_dir=data_dir, library=library):
+                    _recycle_broken_item(target_id, data_dir)
+                return {
+                    "item_id": found_id, "live": live_found, "wanted": wanted,
+                    "media_ready": True, "reused": True,
+                }
+
+        # 2) 处理已有的同 id 记录：live 空壳 → 回收；回收站条目 → 尝试恢复，媒体仍不可用则回收。
+        existing, db_ok = _get_eagle_item_checked(target_id)
+        if existing is not None:
+            if existing.get("isDeleted"):
+                try:
+                    _eagle_item_update({"id": target_id, "isDeleted": False, "folders": [folder_id]})
+                except EagleMediaError:
+                    pass
+                info_ok, _ = _wait_for_eagle_media_info(target_id, data_dir=data_dir, timeout=min(6.0, info_timeout))
+                live = _reuse_item_if_ready(target_id, folder_id, data_dir=data_dir, library=library)
+                if info_ok and live is not None:
+                    return {
+                        "item_id": target_id, "live": live, "wanted": wanted,
+                        "media_ready": True, "reused": True,
+                    }
+            # live 空壳或恢复失败：回收并清残留目录，随后重建。
+            _recycle_broken_item(target_id, data_dir)
+        elif db_ok:
+            # DB 里没有记录但磁盘有残留 .info（如上次失败/回收未清干净）：清掉避免 EEXIST。
+            directory = _info_dir(target_id, data_dir)
+            if directory is not None and directory.exists():
+                _remove_item_info_dir(target_id, data_dir)
+
+        last_error: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                live = es.add_from_path(image, wanted, timeout=timeout)
+                result_id = str(live.get("id") or target_id)
+                info_ok, info_path = _wait_for_eagle_media_info(
+                    result_id, data_dir=data_dir, timeout=info_timeout,
+                )
+                if info_ok and _item_has_media(result_id, data_dir=data_dir, library=library):
+                    return {
+                        "item_id": result_id, "live": live, "wanted": wanted,
+                        "media_ready": True, "reused": False,
+                    }
+                last_error = EagleMediaError(
+                    503, "eagle_media_not_ready",
+                    "Eagle 条目已创建（%s），但媒体文件未在 %.0f 秒内落盘（%s）" % (
+                        result_id, info_timeout, info_path,
+                    ),
+                )
+            except Exception as exc:  # EagleError / EagleMediaError / 其它
+                last_error = exc
+                result_id = target_id
+
+            # 本次尝试后仍不可用：若 DB 已是健康条目则复用；否则回收空壳并清目录再试一次。
+            live = _reuse_item_if_ready(target_id, folder_id, data_dir=data_dir, library=library)
+            if live is not None:
+                return {
+                    "item_id": target_id, "live": live, "wanted": wanted,
+                    "media_ready": True, "reused": True,
+                }
+            leftover, db_ok = _get_eagle_item_checked(target_id)
+            if leftover is not None:
+                _recycle_broken_item(target_id, data_dir)
+            elif db_ok:
+                _remove_item_info_dir(target_id, data_dir)
+        raise EagleMediaError(
+            503, "eagle_unavailable",
+            "Eagle 入库失败（%s）：%s" % (target_id, last_error or "媒体文件未落盘"),
+        )
     except EagleMediaError:
         raise
     except Exception as exc:  # EagleError / 其它异常都转为明确中文入库错误
         raise EagleMediaError(503, "eagle_unavailable", "Eagle 入库失败：%s" % exc)
+
+
+_MEDIA_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".mp4", ".mov", ".webm")
+
+
+def _wait_for_eagle_media_info(
+    item_id: str,
+    *,
+    data_dir: Any = None,
+    timeout: float = 25.0,
+    interval: float = 0.35,
+) -> tuple:
+    """等待 Eagle 把媒体文件写入 ``images/<id>.info``；返回 (是否就绪, info 路径)。"""
+    item_id = str(item_id or "").strip()
+    library = discover_library_path(data_dir)
+    if not item_id or library is None:
+        return True, ""
+    info_dir = Path(library) / "images" / (item_id + ".info")
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            if info_dir.is_dir():
+                for entry in info_dir.iterdir():
+                    try:
+                        if (
+                            entry.is_file()
+                            and entry.suffix.lower() in _MEDIA_SUFFIXES
+                            and not _is_thumb_name(entry.name)
+                            and entry.stat().st_size > 0
+                        ):
+                            return True, str(info_dir)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, str(info_dir)
+        time.sleep(min(interval, remaining))
+
+
+def _protect_file(data_dir: Any = None) -> Optional[Path]:
+    if not data_dir:
+        return None
+    try:
+        return Path(data_dir) / "eagle_crawler_protect.json"
+    except TypeError:
+        return None
+
+
+def _write_protect_ids(data_dir: Any, ids: Iterable[str], ttl: float = 1800.0) -> None:
+    """记录本轮爬虫可能新增的 Eagle 条目，防止并发 Eagle 同步把未保存作品的条目当孤儿回收。
+
+    同步脚本会跳过保护名单；TTL 过后若条目仍在根内且不属于任何期望作品，才会被回收。
+    文件写失败不影响入库。
+    """
+    path = _protect_file(data_dir)
+    if path is None:
+        return
+    clean = sorted({str(i).strip() for i in ids if str(i).strip()})
+    payload = {"ids": clean, "until": time.time() + float(ttl)}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp-%d" % os.getpid())
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _canonical_work_url(work_or_url: Any) -> str:
+    """规范化作品所属页面 URL，用于复用 Eagle 里已有的同作品条目。"""
+    raw = work_or_url if isinstance(work_or_url, str) else ""
+    if not raw and isinstance(work_or_url, dict):
+        for key in ("url", "website", "post_url", "web_url", "page_url"):
+            val = work_or_url.get(key)
+            if isinstance(val, str) and val.strip():
+                raw = val.strip()
+                break
+    raw = str(raw or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.netloc:
+        return ""
+    host = parts.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host in ("twitter.com", "mobile.twitter.com"):
+        host = "x.com"
+    path = parts.path.rstrip("/").lower()
+    # X：/handle/status/<id>、/i/status/<id>、/handle/status/<id>/photo/1 统一成 x.com/status/<id>。
+    if host == "x.com":
+        match = re.search(r"/status(?:es)?/(\d+)", path)
+        if match:
+            return "x.com/status/" + match.group(1)
+    if host in ("pixiv.net", "www.pixiv.net"):
+        match = re.search(r"/artworks/(\d+)", path)
+        if match:
+            return "pixiv.net/artworks/" + match.group(1)
+    return host + path
+
+
+def find_eagle_items_by_url(url: Any, *, timeout: float = 8.0, limit: int = 20) -> List[Dict[str, Any]]:
+    """按作品页面 URL 在整个 Eagle 库中查找已有条目（不限于目标文件夹）。
+
+    Eagle 的重复检测是全库的：如果别的文件夹/未分类里已有同一 URL 的条目（例如用户
+    原生导入的旧图），再 ``item/add`` 会弹出「重复添加提示」并一直等待人工选择，导致入库超时。
+    这里先用官方 ``/api/item/list?url=`` 查询（实测大小写不敏感），命中则复用旧条目。
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return []
+    query = urllib.parse.urlencode({"url": raw, "limit": max(1, int(limit))})
+    try:
+        data = _eagle_request_json("GET", "/api/item/list?" + query, timeout=timeout)
+    except EagleMediaError:
+        return []
+    if isinstance(data, dict):
+        items = data.get("data") if isinstance(data.get("data"), list) else []
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+    out: List[Dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, dict) and not item.get("isDeleted"):
+            out.append(item)
+    return out
+
+
+def _info_dir(item_id: str, data_dir: Any = None) -> Optional[Path]:
+    library = discover_library_path(data_dir=data_dir)
+    if library is None:
+        return None
+    return Path(library) / "images" / (str(item_id) + ".info")
+
+
+def _remove_item_info_dir(item_id: str, data_dir: Any = None) -> None:
+    """仅当 Eagle 条目已回收/不存在时清理残留 .info 目录，避免再次 item/add 时 EEXIST。"""
+    directory = _info_dir(item_id, data_dir)
+    if directory is None:
+        return
+    try:
+        if directory.exists():
+            shutil.rmtree(directory)
+    except OSError:
+        pass
+
+
+def _wait_info_dir_gone(item_id: str, data_dir: Any = None, timeout: float = 4.0, interval: float = 0.25) -> None:
+    directory = _info_dir(item_id, data_dir)
+    if directory is None:
+        return
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while directory.exists() and time.monotonic() < deadline:
+        time.sleep(min(interval, max(0.02, deadline - time.monotonic())))
+
+
+def _item_has_media(item_id: str, data_dir: Any = None, library: Any = None) -> bool:
+    try:
+        resolve_media_file(item_id, "original", data_dir=data_dir, library=library)
+        return True
+    except EagleMediaError:
+        return False
+
+
+def _get_eagle_item_any(item_id: str, *, timeout: float = 8.0) -> Optional[Dict[str, Any]]:
+    """读取 Eagle 条目（含回收站）；不存在/读取失败返回 None。"""
+    item, _ok = _get_eagle_item_checked(item_id, timeout=timeout)
+    return item
+
+
+def _get_eagle_item_checked(item_id: str, *, timeout: float = 8.0) -> tuple:
+    """读取 Eagle 条目（含回收站），返回 (item, api_ok)。api_ok=False 表示查询失败，不可据此删除本地媒体。"""
+    try:
+        data = _eagle_request_json(
+            "POST", "/api/v2/item/get",
+            {"ids": [str(item_id)], "fields": ["id", "isDeleted", "folders", "url", "website", "name"]},
+            timeout=timeout,
+        )
+    except EagleMediaError:
+        return None, False
+    items: List[Dict[str, Any]] = []
+    if isinstance(data, list):
+        items = [x for x in data if isinstance(x, dict)]
+    elif isinstance(data, dict):
+        if isinstance(data.get("data"), list):
+            items = [x for x in data["data"] if isinstance(x, dict)]
+        elif data.get("id"):
+            items = [data]
+    for item in items:
+        if str(item.get("id")) == str(item_id):
+            return item, True
+    return None, True
+
+
+def _eagle_item_update(payload: Dict[str, Any], *, timeout: float = 12.0) -> None:
+    _eagle_request_json("POST", "/api/v2/item/update", payload, timeout=timeout)
+
+
+def _recycle_broken_item(item_id: str, data_dir: Any = None, *, timeout: float = 4.0) -> None:
+    """回收损坏/空壳条目并清理残留 .info；只在确认要重建时调用。"""
+    try:
+        _eagle_item_update({"id": str(item_id), "isDeleted": True})
+    except EagleMediaError:
+        pass
+    # 只有确认条目已进回收站（或 DB 中已不存在）才删本地媒体；查询/回收失败时保留文件，
+    # 宁可下次重建报 EEXIST，也不能删掉 Eagle 里仍在使用中的条目媒体。
+    item, api_ok = _get_eagle_item_checked(item_id)
+    if api_ok and (item is None or item.get("isDeleted")):
+        _wait_info_dir_gone(item_id, data_dir, timeout=timeout)
+        _remove_item_info_dir(item_id, data_dir)
+
+
+def _reuse_item_if_ready(
+    item_id: str, folder_id: str, data_dir: Any = None, library: Any = None,
+) -> Optional[Dict[str, Any]]:
+    item = _get_eagle_item_any(item_id)
+    if item is None or item.get("isDeleted"):
+        return None
+    if not _item_has_media(item_id, data_dir=data_dir, library=library):
+        # DB 显示 live、但 metadata.json 可能滞后（例如 isDeleted 仍为 true 或 folders 未同步）。
+        # 此时用 item/update 触发 Eagle 重写 metadata；媒体文件若本就不存在则仍会失败。
+        try:
+            _eagle_item_update({"id": str(item_id), "isDeleted": False, "folders": [folder_id]})
+        except EagleMediaError:
+            return None
+        if not _item_has_media(item_id, data_dir=data_dir, library=library):
+            return None
+        # 更新后 API 返回最新条目；媒体文件已就绪即视为可复用。
+        return _get_eagle_item_any(item_id) or item
+    folders = [str(f) for f in (item.get("folders") or [])]
+    if folder_id not in folders:
+        try:
+            _eagle_item_update({"id": str(item_id), "folders": [folder_id]})
+        except EagleMediaError:
+            pass
+    return item
 
 
 def upload_crawler_works(
@@ -403,35 +749,287 @@ def upload_crawler_works(
 ) -> List[Dict[str, Any]]:
     """上传本次抓取的本地图片到 Eagle，把 work 改写为 Eagle 绝对媒体 URL。
 
-    若 work 已带 eagle_item_id 且 image 已是 http(s) 地址，视为之前已入库，直接保留。
-    任何一件失败抛 EagleMediaError（调用方负责清理临时图片并保留旧 works）。
+    幂等与自愈：
+    - work 已带 eagle_item_id 且媒体文件就绪：直接复用；
+    - 目标文件夹内已有同作品页面 URL 且媒体正常的条目（如 Eagle 原生旧条目）：复用该条目，
+      不再新建重复副本；
+    - 同 id 条目是 live 空壳（.info 缺失）或回收站残留：回收/清理残留目录后重新入库；
+    - 每件都等 .info 真正落盘；任一件失败时回滚本轮新增条目（回收+清残留），
+      并保留保护名单让并发同步不误删；随后把异常抛给调用方（保留旧 works）。
     """
     if not str(folder_id or "").strip():
         raise EagleMediaError(400, "eagle_folder_missing", "该画师尚未关联 Eagle 文件夹（eagle_folder_id）；爬虫图片不再保存到本地，请先关联 Eagle 文件夹。")
+    work_list = [dict(w) if isinstance(w, dict) else {} for w in works]
+    library = discover_library_path(data_dir=data_dir)
+    es = _eagle_sync_module()
+    expected_ids: List[str] = []
+    for work in work_list:
+        try:
+            wanted = es.build_item(
+                artist, work, folder_id=folder_id,
+                item_id=str(work.get("eagle_item_id") or "").strip() or None,
+            )
+            expected_ids.append(str(wanted.get("id") or ""))
+        except Exception:
+            continue
+    _write_protect_ids(data_dir, expected_ids)
+
+    # 目标文件夹里已有的健康条目（按作品页面 URL 建索引；兼容 Eagle 原生旧条目）。
+    by_url: Dict[str, Dict[str, Any]] = {}
+    try:
+        folder_items = list_folder_items(folder_id, base_url=None, timeout=8.0)
+    except EagleMediaError:
+        folder_items = []
+    for item in folder_items:
+        iid = str(item.get("id") or "").strip()
+        if not iid or item.get("isDeleted"):
+            continue
+        url_key = _canonical_work_url(item)
+        if url_key and _item_has_media(iid, data_dir=data_dir, library=library):
+            by_url.setdefault(url_key, item)
+
+    added_ids: List[str] = []
     uploads = 0
     out: List[Dict[str, Any]] = []
-    for original in works:
-        work = dict(original) if isinstance(original, dict) else {}
-        existing_id = str(work.get("eagle_item_id") or "").strip()
-        current_image = str(work.get("image") or "")
-        if existing_id and current_image.startswith(("http://", "https://")):
-            out.append(work)
-            continue
-        path = local_work_path(work, media_dir)
-        if path is None:
-            raise EagleMediaError(404, "crawler_image_missing", "爬虫作品缺少可上传的本地图片：%s" % (work.get("title") or work.get("key") or "?"))
-        result = add_local_work_to_eagle(artist, work, path, folder_id, timeout=timeout)
-        item_id = result["item_id"]
-        if not item_id:
-            raise EagleMediaError(503, "eagle_unavailable", "Eagle 新增条目未返回有效 id。")
-        updated = dict(work)
-        updated["eagle_item_id"] = item_id
-        updated["image"] = media_url(item_id, "original", base_url)
-        thumb_kind = "thumb" if has_thumbnail(item_id, data_dir=data_dir) else "original"
-        updated["thumb"] = media_url(item_id, thumb_kind, base_url)
-        out.append(updated)
-        uploads += 1
+    try:
+        for work in work_list:
+            existing_id = str(work.get("eagle_item_id") or "").strip()
+            current_image = str(work.get("image") or "")
+            if existing_id and current_image.startswith(("http://", "https://")):
+                if _item_has_media(existing_id, data_dir=data_dir, library=library) or not library:
+                    out.append(work)
+                    continue
+
+            url_key = _canonical_work_url(work)
+            matched = by_url.get(url_key) if url_key else None
+            if matched is not None and str(matched.get("id") or "") != existing_id:
+                # 已有同作品的健康条目：复用它（例如 Eagle 里原本就存在的旧条目），避免重复弹窗。
+                reused_id = str(matched.get("id"))
+                if existing_id:
+                    # 旧 id 可能是本轮之前抓取失败留下的空壳，顺手清理。
+                    old = _get_eagle_item_any(existing_id)
+                    if old is not None and old.get("isDeleted"):
+                        _recycle_broken_item(existing_id, data_dir)
+                    elif old is not None and not _item_has_media(existing_id, data_dir=data_dir, library=library):
+                        _recycle_broken_item(existing_id, data_dir)
+                updated = dict(work)
+                updated["eagle_item_id"] = reused_id
+                updated["image"] = media_url(reused_id, "original", base_url)
+                thumb_kind = "thumb" if has_thumbnail(reused_id, data_dir=data_dir) else "original"
+                updated["thumb"] = media_url(reused_id, thumb_kind, base_url)
+                out.append(updated)
+                continue
+
+            path = local_work_path(work, media_dir)
+            if path is None:
+                raise EagleMediaError(404, "crawler_image_missing", "爬虫作品缺少可上传的本地图片：%s" % (work.get("title") or work.get("key") or "?"))
+            result = add_local_work_to_eagle(
+                artist, work, path, folder_id, timeout=timeout, data_dir=data_dir,
+            )
+            item_id = result["item_id"]
+            if not item_id:
+                raise EagleMediaError(503, "eagle_unavailable", "Eagle 新增条目未返回有效 id。")
+            if not result.get("reused"):
+                added_ids.append(item_id)
+            updated = dict(work)
+            updated["eagle_item_id"] = item_id
+            updated["image"] = media_url(item_id, "original", base_url)
+            thumb_kind = "thumb" if has_thumbnail(item_id, data_dir=data_dir) else "original"
+            updated["thumb"] = media_url(item_id, thumb_kind, base_url)
+            out.append(updated)
+            uploads += 1
+            if url_key:
+                by_url.setdefault(url_key, {"id": item_id, "url": url_key})
+    except Exception:
+        # 回滚本轮新增条目：回收空壳/半成品并清掉残留 .info，避免下次抓取 EEXIST 或同步误留孤儿。
+        for aid in added_ids:
+            _recycle_broken_item(aid, data_dir)
+        raise
     return out
+
+
+def _folder_children(node: Any) -> List[Dict[str, Any]]:
+    if not isinstance(node, dict):
+        return []
+    return [child for child in (node.get("children") or []) if isinstance(child, dict)]
+
+
+def _walk_folder_nodes(roots: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    stack = [node for node in (roots or []) if isinstance(node, dict)] if isinstance(roots, list) else []
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        stack.extend(_folder_children(node))
+    return out
+
+
+def _create_eagle_folder(name: str, parent_id: Optional[str], description: str, icon_color: str, *, base_url: Optional[str], timeout: float) -> str:
+    payload: Dict[str, Any] = {"name": name}
+    if parent_id:
+        payload["parent"] = str(parent_id)
+    if description:
+        payload["description"] = description
+    if icon_color:
+        payload["iconColor"] = icon_color
+    data = _eagle_request_json("POST", "/api/v2/folder/create", payload, base_url=base_url, timeout=timeout)
+    if isinstance(data, str) and data.strip():
+        return data.strip()
+    if isinstance(data, dict):
+        for key in ("id", "folderId", "folder_id"):
+            value = str(data.get(key) or "").strip()
+            if value:
+                return value
+        nested = data.get("data")
+        if isinstance(nested, dict):
+            for key in ("id", "folderId", "folder_id"):
+                value = str(nested.get(key) or "").strip()
+                if value:
+                    return value
+    raise EagleMediaError(503, "eagle_unavailable", "Eagle 新建文件夹成功但未返回有效 id：%s" % name)
+
+
+def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
+    tmp = path.with_name(path.name + ".tmp-%d" % os.getpid())
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def ensure_artist_folder(
+    artist: Dict[str, Any],
+    data_dir: Any,
+    *,
+    artist_id: str = "",
+    base_url: Optional[str] = None,
+    timeout: float = 8.0,
+) -> str:
+    """确保画师在 Eagle 的 ``画师收集器/<主分类>/<画师名>`` 文件夹存在并返回 id。
+
+    优先复用 ``artist.eagle_folder_id`` 或 ``eagle_state.json`` 中既有映射；缺失时在
+    Eagle 中按 ``eagle_sync`` 的目录约定创建（根 → 主分类 → 画师），并把新映射写回
+    state。这样 X/Pixiv 的 Chrome 抓取不再要求用户先手工关联文件夹。
+    """
+    if not data_dir:
+        raise EagleMediaError(503, "eagle_unavailable", "未配置数据目录，无法解析 Eagle 画师文件夹。")
+    artist = artist if isinstance(artist, dict) else {}
+    artist_id = str(artist_id or artist.get("id") or "").strip()
+    if not artist_id:
+        raise EagleMediaError(400, "invalid_artist", "缺少画师 id，无法解析 Eagle 文件夹。")
+    state_path = Path(data_dir) / "eagle_state.json"
+    try:
+        state = _read_json_file(state_path)
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+
+    roots = _eagle_request_json("GET", "/api/folder/list", base_url=base_url, timeout=timeout)
+    nodes = _walk_folder_nodes(roots)
+    by_id = {str(node.get("id") or ""): node for node in nodes if node.get("id")}
+
+    # 1) 已有绑定（artist 字段 / state 映射）且节点真实存在 → 直接复用。
+    mapping: Optional[Dict[str, Any]] = None
+    for entry in state.get("folders") or []:
+        if isinstance(entry, dict) and str(entry.get("artist_id") or "") == artist_id:
+            mapping = entry
+            if str(entry.get("id") or "") in by_id:
+                return str(entry.get("id"))
+    bound_id = str(artist.get("eagle_folder_id") or "").strip()
+    if bound_id and bound_id in by_id:
+        return bound_id
+
+    es: Any = None
+    try:
+        es = _eagle_sync_module()
+    except Exception:
+        es = None
+    category_desc = getattr(es, "CATEGORY_DESCRIPTIONS", {}) if es is not None else {}
+    category_icons = getattr(es, "CATEGORY_ICON_COLORS", {}) if es is not None else {}
+    root_name = str(state.get("root_folder") or getattr(es, "ROOT_FOLDER_NAME", "画师收集器") or "画师收集器")
+    root_id = str(state.get("root_folder_id") or "").strip()
+    root_node = by_id.get(root_id) if root_id else None
+    if root_node is None:
+        root_node = next((node for node in nodes if str(node.get("id") or "") == root_id), None)
+    if root_node is None:
+        root_node = next((node for node in nodes if str(node.get("name") or "").strip() == root_name), None)
+    if root_node is None:
+        root_id = _create_eagle_folder(
+            root_name, None,
+            str(getattr(es, "ROOT_DESCRIPTION", "") or "画师收集器 · 画师档案") if es is not None else "画师收集器 · 画师档案",
+            "blue", base_url=base_url, timeout=timeout,
+        )
+        root_node = {"id": root_id, "name": root_name, "children": []}
+    else:
+        root_id = str(root_node.get("id") or "")
+
+    # 2) 主分类：只允许既有的 Eagle 归档分类，未知值归入「未分类」。
+    allowed = set(category_desc.keys()) | {"未分类"}
+    category = str(artist.get("main_tag") or artist.get("category") or "未分类").strip() or "未分类"
+    if category not in allowed:
+        category = "未分类"
+    category_node = next(
+        (node for node in _folder_children(root_node) if str(node.get("name") or "").strip() == category),
+        None,
+    )
+    if category_node is None:
+        category_id = _create_eagle_folder(
+            category, root_id,
+            str(category_desc.get(category) or ("画师收集器 · %s" % category)),
+            str(category_icons.get(category) or "blue"),
+            base_url=base_url, timeout=timeout,
+        )
+        category_node = {"id": category_id, "name": category, "children": []}
+    category_id = str(category_node.get("id") or "")
+
+    # 3) 画师夹：分类下同名复用，否则创建。
+    artist_name = str(artist.get("name") or "").strip() or artist_id
+    artist_node = next(
+        (node for node in _folder_children(category_node) if str(node.get("name") or "").strip() == artist_name),
+        None,
+    )
+    if artist_node is None and mapping is not None:
+        mapping_id = str(mapping.get("id") or "")
+        if mapping_id in by_id:
+            return mapping_id
+    if artist_node is None:
+        folder_id = _create_eagle_folder(
+            artist_name, category_id,
+            "画师收集器 · %s · %s" % (category, artist_name),
+            "blue", base_url=base_url, timeout=timeout,
+        )
+    else:
+        folder_id = str(artist_node.get("id") or "")
+
+    # 4) 回写 state 映射（保留其它画师条目；同步时 eagle_sync 会沿用该夹）。
+    folders = [
+        dict(entry) for entry in (state.get("folders") or [])
+        if isinstance(entry, dict) and str(entry.get("artist_id") or "") != artist_id
+    ]
+    previous_count = int(mapping.get("count") or 0) if mapping is not None else 0
+    folders.append({
+        "id": folder_id,
+        "name": "%s/%s" % (category, artist_name),
+        "count": previous_count,
+        "artist_id": artist_id,
+        "category": category,
+        "external": False,
+        "in_root": True,
+    })
+    state["folders"] = folders
+    state["root_folder"] = root_name
+    state["root_folder_id"] = root_id
+    try:
+        _atomic_write_json(state_path, state)
+    except OSError as exc:
+        raise EagleMediaError(503, "eagle_state_write_failed", "Eagle 文件夹已创建（%s），但写入 eagle_state.json 失败：%s" % (folder_id, exc))
+    return folder_id
 
 
 def migration_plan(

@@ -2,14 +2,16 @@
   "manifest_version": 3,
   "name": "画师收集器 · 关注采集",
   "short_name": "关注采集",
-  "version": "1.0.0",
-  "description": "采集 Pixiv、Twitter/X、Bilibili、小红书、微博、ArtStation、米画师的关注列表，同步到画师收集器。",
+  "version": "1.2.0",
+  "description": "采集各平台关注列表，并通过 Chrome 登录态采集 X/Pixiv 作品，同步到画师收集器。",
   "minimum_chrome_version": "100",
   "permissions": [
     "activeTab",
     "scripting",
     "storage",
-    "tabs"
+    "tabs",
+    "cookies",
+    "alarms"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
@@ -22,7 +24,9 @@
     "*://*.weibo.com/*",
     "*://*.weibo.cn/*",
     "*://*.artstation.com/*",
-    "*://*.mihuashi.com/*"
+    "*://*.mihuashi.com/*",
+    "*://*.gelbooru.com/*",
+    "*://gelbooru.com/*"
   ],
   "background": {
     "service_worker": "background.js"

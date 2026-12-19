@@ -564,7 +564,7 @@ class EagleMediaTests(unittest.TestCase):
             es.EAGLE_BASE = old_base
             es.ADD_WAIT_TIMEOUT = old_wait
 
-    def test_05_crawler_upload_failure_keeps_no_local_file(self):
+    def test_05_crawler_upload_failure_keeps_local_cache(self):
         aid = "crawl_eagle_artist_fail"
         artist = {
             "id": aid, "name": "失败清理测试", "platform": "pixiv",
@@ -598,13 +598,22 @@ class EagleMediaTests(unittest.TestCase):
             )
         finally:
             crawler_mod._crawl_pixiv_source = old_pixiv
-        self.assertEqual(result.get("works"), [])
-        errs = result.get("errors") or []
-        self.assertTrue(any("Eagle 入库失败" in e for e in errs), errs)
-        self.assertTrue(any("Eagle 文件夹" in e for e in errs), errs)
-        self.assertFalse((self.data / "crawler" / "works" / (aid + ".json")).exists())
-        leftover = list(local_dir.iterdir()) if local_dir.is_dir() else []
-        self.assertEqual(leftover, [], "Eagle 入库失败后临时图片必须清理")
+        # 本地缓存兜底：Eagle 入库失败不再丢失本次作品，保留本地图片与 works 文档，
+        # 标记 eagle_pending 供后台自动重试；错误仍显式返回给调用方。
+        works = result.get("works") or []
+        self.assertEqual(len(works), 1, works)
+        self.assertTrue(result.get("eagle_pending"))
+        self.assertEqual(works[0].get("storage"), "local")
+        self.assertEqual(works[0].get("eagle_item_id"), "")
+        self.assertEqual(works[0].get("image"), "images/crawler/%s/pixiv_9002.jpg" % aid)
+        eagle_error = str(result.get("eagle_error") or "")
+        self.assertIn("Eagle 入库失败", eagle_error)
+        self.assertIn("Eagle 文件夹", eagle_error)
+        doc = json.loads((self.data / "crawler" / "works" / (aid + ".json")).read_text(encoding="utf-8"))
+        self.assertEqual(len(doc.get("works") or []), 1)
+        self.assertEqual(doc["works"][0].get("storage"), "local")
+        self.assertTrue((local_dir / "pixiv_9002.jpg").is_file(), "Eagle 失败后本地缓存图片必须保留")
+        self.assertTrue((self.data / "crawler" / "works" / (aid + ".json")).is_file())
 
     def test_06_real_data_unchanged(self):
         after = real_snapshot()

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""小红书匿名单篇图文抓取（供 app/crawler.py 后续集成）。
+"""小红书单篇图文抓取（供 app/crawler.py 后续集成；task-60 支持 Chrome 登录态 Cookie）。
 
-只做匿名公开 HTML 读取：
-* 不登录、不读取/携带 Chrome Cookie 或任何凭据，每次请求都使用全新的匿名会话；
-* 不调用登录/账号接口，不伪造或计算 X-s/X-t 签名；
+只做公开 HTML 读取；若本机 Chrome 桥同步了小红书登录 Cookie，则仅在
+小红书站点 host 的笔记请求上附带（短链首跳与图片 CDN 不附带）：
+* 不填写账号密码、不调用登录接口；
+* 不伪造或计算 X-s/X-t 签名；
 * 不尝试绕过验证码、滑块或风控，遇到 403/429/验证码立即报错且不重试；
 * 仅支持带 xsec_token 的 /explore/<noteId>、/discovery/item/<noteId> 笔记链接，
   以及 xhslink.com 短链；主页链接直接拒绝，不做批量主页抓取。
@@ -16,7 +17,7 @@
         -> (works, errors, note, partial)
 
 只依赖 requests + 标准库。client 参数保留以匹配合并到 crawler 的调用约定，
-本模块不依赖它（自行创建匿名 Session）。reporter 可为空，接口异常会被忽略。
+本模块不依赖它（自行创建 Session）。reporter 可为空，接口异常会被忽略。
 """
 
 from __future__ import annotations
@@ -40,19 +41,24 @@ try:  # task-55：全站最小请求间隔
 except ImportError:  # pragma: no cover - 包方式导入
     from app import crawl_policy as _crawl_policy
 
+try:  # task-60：Chrome 登录态 Cookie 只读 helper
+    import crawler_auth as _crawler_auth
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawler_auth as _crawler_auth
+
 PLATFORM = "xiaohongshu"
 SOURCE_LABEL = "小红书"
 MAX_WORKS_CAP = 500
 
 NOTE = (
-    "小红书为匿名单篇笔记图文抓取；仅支持带 xsec_token 的笔记链接，"
+    "小红书为单篇笔记图文抓取；仅支持带 xsec_token 的笔记链接，"
     "不支持主页批量；图片可能为 WebP 压缩图。"
 )
 PROFILE_ERROR = (
-    "小红书匿名仅支持单篇图文笔记链接（需带 xsec_token），不支持主页批量抓取。"
+    "小红书仅支持单篇图文笔记链接（需带 xsec_token），不支持主页批量抓取。"
 )
 MISSING_TOKEN_ERROR = (
-    "小红书匿名仅支持带 xsec_token 的单篇图文笔记链接，请重新复制带 xsec_token "
+    "小红书仅支持带 xsec_token 的单篇图文笔记链接，请重新复制带 xsec_token "
     "的笔记链接（不支持主页批量抓取）。"
 )
 UNSUPPORTED_URL_ERROR = (
@@ -657,17 +663,20 @@ def _resolved_note_url(
 
 
 def _fetch_note(target: _Target) -> tuple[Mapping[str, Any], str, str]:
-    """匿名读取一页笔记 SSR 并解析；失败抛 _XhsError。"""
+    """读取一页笔记 SSR 并解析；仅对小红书站点 host 附带登录 Cookie。"""
     response: Optional[requests.Response] = None
     try:
         with requests.Session() as session:
-            # 全新 Session，不读取浏览器 Cookie/凭据；只由服务器在本会话内下发匿名 Cookie。
+            # 全新 Session；仅对白名单站点 host 注入 Cookie（短链首跳/xhslink 不附带）。
             session.cookies.clear()
             try:
                 _crawl_policy.wait_for_slot(target.fetch_url)
+                html_headers = _crawler_auth.site_request_headers(
+                    "xiaohongshu", target.fetch_url, _HTML_HEADERS
+                )
                 response = session.get(
                     target.fetch_url,
-                    headers=dict(_HTML_HEADERS),
+                    headers=html_headers,
                     timeout=_HTML_TIMEOUT,
                     allow_redirects=True,
                 )
@@ -690,14 +699,14 @@ def _fetch_note(target: _Target) -> tuple[Mapping[str, Any], str, str]:
                 )
             if status in (406, 461):
                 raise _XhsError(
-                    "小红书返回 HTTP %d（匿名访问被拒绝/疑似登录墙或风控），已停止且未重试。"
+                    "小红书返回 HTTP %d（访问被拒绝/疑似登录墙或风控），已停止且未重试。"
                     % status,
                     risk=True,
                     token_hint=True,
                 )
             if login_url:
                 raise _XhsError(
-                    "小红书将匿名请求重定向到登录页，已停止（未登录、未重试、未尝试绕过）。",
+                    "小红书将请求重定向到登录页，已停止（未重试、未尝试绕过）。",
                     risk=True,
                     token_hint=True,
                 )
@@ -735,13 +744,13 @@ def _fetch_note(target: _Target) -> tuple[Mapping[str, Any], str, str]:
     if note is None:
         if _looks_like_captcha(html_text, state is None):
             raise _XhsError(
-                "小红书返回验证码/安全验证页面或风控提示，匿名抓取已停止且未尝试绕过。",
+                "小红书返回验证码/安全验证页面或风控提示，抓取已停止且未尝试绕过。",
                 risk=True,
                 token_hint=True,
             )
         if state is None and _looks_like_login_html(html_text):
             raise _XhsError(
-                "小红书返回登录墙/匿名访问被拒，已停止（未登录、未重试、未尝试绕过）。",
+                "小红书返回登录墙/访问被拒，已停止（未重试、未尝试绕过）。",
                 risk=True,
                 token_hint=True,
             )
@@ -770,7 +779,7 @@ def _fetch_note(target: _Target) -> tuple[Mapping[str, Any], str, str]:
                 token_hint=True,
             )
         raise _XhsError(
-            "小红书页面缺少 noteDetailMap（未返回笔记详情，xsec_token 可能已过期或匿名访问受限）。",
+            "小红书页面缺少 noteDetailMap（未返回笔记详情，xsec_token 可能已过期或当前访问受限）。",
             token_hint=True,
         )
 
@@ -997,7 +1006,7 @@ def _collect_images(note: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# 图片下载：仅匿名 GET 原图 CDN；Content-Type + 文件头校验；重试 2 次
+# 图片下载：仅 GET 原图 CDN（不携带登录 Cookie）；Content-Type + 文件头校验；重试 2 次
 # ---------------------------------------------------------------------------
 
 
@@ -1252,9 +1261,10 @@ def crawl_xiaohongshu(
     limit: Any = 500,
     reporter: Any = None,
 ) -> tuple[list[dict[str, Any]], list[str], str, bool]:
-    """抓取若干条匿名单篇小红书图文笔记，下载图片并返回合并结果。
+    """抓取若干条单篇小红书图文笔记，下载图片并返回合并结果。
 
-    仅读取公开 HTML/图片 CDN；不登录、不用浏览器 Cookie、不重试风控/验证码。
+    仅读取公开 HTML/图片 CDN；API 请求仅对小红书站点 host 按需附带 Chrome 登录 Cookie，
+    图片 CDN 不携带 Cookie；不重试风控/验证码。
     参数不合法抛 ValueError；单条链接/单张图片失败只进 errors，不抛异常。
     """
     aid = _validate_artist_id(artist_id)
@@ -1288,6 +1298,15 @@ def crawl_xiaohongshu(
         if text and text not in hints:
             hints.append(text)
 
+    xhs_cookie, _xhs_source, xhs_auth_label = _crawler_auth.site_cookie_mode("xiaohongshu")
+    if xhs_cookie:
+        add_hint(
+            "小红书：已使用 %s（仅对小红书站点 host 附带；xhslink.com 短链首跳与图片 CDN 保持匿名；"
+            "若登录态仍受限则按真实响应报错，不绕过风控）。" % xhs_auth_label
+        )
+    else:
+        add_hint("小红书：%s；保持匿名公开笔记抓取。" % xhs_auth_label)
+
     def make_note() -> str:
         parts = [NOTE] + hints
         return " ".join(parts)
@@ -1319,7 +1338,7 @@ def crawl_xiaohongshu(
         if target.kind == "note" and target.note_id in seen_fetched_notes:
             continue
 
-        _emit(reporter, PLATFORM, len(works), max_works, "小红书：匿名读取 %s…" % label)
+        _emit(reporter, PLATFORM, len(works), max_works, "小红书：读取 %s…" % label)
         try:
             note, note_id, note_url = _fetch_note(target)
         except _XhsError as exc:
@@ -1340,13 +1359,13 @@ def crawl_xiaohongshu(
         kind = _note_kind(note)
         if kind == "video":
             errors.append(
-                "小红书笔记 %s：视频笔记已跳过（匿名仅抓取图文笔记）。" % note_id
+                "小红书笔记 %s：视频笔记已跳过（仅抓取图文笔记）。" % note_id
             )
             _emit(reporter, PLATFORM, len(works), max_works, "小红书：跳过视频笔记 %s" % note_id)
             continue
         if kind != "normal":
             errors.append(
-                "小红书笔记 %s：不支持的笔记类型 %s，已跳过（匿名仅抓取图文笔记）。"
+                "小红书笔记 %s：不支持的笔记类型 %s，已跳过（仅抓取图文笔记）。"
                 % (note_id, kind)
             )
             continue
@@ -1362,7 +1381,7 @@ def crawl_xiaohongshu(
         images = _collect_images(note)
         if not images:
             errors.append(
-                "小红书笔记 %s：没有可匿名下载的图片（可能无图或笔记已失效），已跳过。" % note_id
+                "小红书笔记 %s：没有可下载的图片（可能无图或笔记已失效），已跳过。" % note_id
             )
             continue
 

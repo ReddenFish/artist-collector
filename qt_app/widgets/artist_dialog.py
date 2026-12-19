@@ -591,6 +591,22 @@ def _work_source_label(value: Any) -> str:
     return source_label(value) or ""
 
 
+_WORK_ASPECT_MIN = 0.2
+_WORK_ASPECT_MAX = 6.0
+
+
+def _work_aspect(work: dict) -> float:
+    """作品真实宽高比（宽/高）；缺失尺寸回退 4:3，仅对极端值做防炸布局保护。"""
+    w = work.get("width") if isinstance(work, dict) else None
+    h = work.get("height") if isinstance(work, dict) else None
+    try:
+        aw, ah = int(w), int(h)
+    except Exception:
+        aw, ah = 0, 0
+    ratio = (aw / ah) if (aw > 0 and ah > 0) else (4.0 / 3.0)
+    return max(_WORK_ASPECT_MIN, min(_WORK_ASPECT_MAX, ratio))
+
+
 class MiniWorkCard(QFrame):
     """左栏「代表作」小卡：缩略图 + 单行标题，点击查看大图。"""
 
@@ -614,10 +630,12 @@ class MiniWorkCard(QFrame):
         lay.setContentsMargins(5, 5, 5, 5)
         lay.setSpacing(4)
         inner = self._w - 10
-        ih = max(40, int(round(inner * 0.66)))
+        # 按作品真实宽高比决定缩略图高度，不再固定 3:2 裁切。
+        ih = max(40, int(round(inner / _work_aspect(self._work))))
         self._ih = ih
         self.thumb = AsyncThumb(self, kind="image", radius=8)
-        self.thumb.set_placeholder(self._store, inner, ih, "image", res_w=inner * 2, res_h=ih * 2)
+        rw, rh = AsyncThumb.fit_request_size(inner, ih)
+        self.thumb.set_placeholder(self._store, inner, ih, "image", res_w=rw, res_h=rh)
         lay.addWidget(self.thumb)
         self.title_label = ElidedLabel(title, parent=self, color=C["text2"])
         self.title_label.setFont(app_font(9.0))
@@ -661,9 +679,7 @@ class WorkCard(QFrame):
         self._w = 0
         self._ih = 100
         self._image_ref = _gallery_thumb_ref(self._work)
-        aw, ah = _to_int(self._work.get("width")), _to_int(self._work.get("height"))
-        ratio = (aw / ah) if (aw > 0 and ah > 0) else (4.0 / 3.0)
-        self._aspect = max(0.42, min(2.8, ratio))
+        self._aspect = _work_aspect(self._work)
         self.setObjectName("dtWorkCard")
         self.setProperty("workIndex", self._index)
         self.setCursor(Qt.PointingHandCursor)
@@ -716,7 +732,10 @@ class WorkCard(QFrame):
         self.album_badge.setFocusPolicy(Qt.StrongFocus)
         self.album_badge.setProperty("albumAction", "expand")
         self.album_badge.hide()
-        self.set_card_size(200, 152)
+        # 初始请求就采用作品真实宽高比，避免首次加载按 4:3 裁切后又被重载。
+        init_h = 152
+        init_w = max(96, int(round(self._aspect * init_h)) + 2 * self.PAD)
+        self.set_card_size(init_w, init_h)
 
     def set_album_info(self, count: int = 0, expanded: bool = False, is_first: bool = False) -> None:
         """只在相册首卡显示徽标；非首卡或单页隐藏。"""
@@ -752,17 +771,18 @@ class WorkCard(QFrame):
             pass
 
     def set_card_size(self, width: int, image_h: int) -> None:
-        w = max(96, int(round(width)))
+        # 宽度下限只保留可绘制的最小值；旧的下限 96 会把极窄长图（如 9:16
+        # 在较矮的一行里）硬拉宽，导致显示比例偏离原图。
+        w = max(2 * self.PAD + 12, int(round(width)))
         ih = max(60, int(round(image_h)))
         if self._thumb_ready and w == self._w and ih == self._ih:
             return
         self._w = w
         self._ih = ih
-        inner = max(40, w - 2 * self.PAD)
+        inner = max(12, w - 2 * self.PAD)
         if not self._thumb_ready:
             self._thumb_ready = True
-            rw = max(64, min(900, int(round(inner * 2))))
-            rh = max(64, min(1200, int(round(ih * 2))))
+            rw, rh = AsyncThumb.fit_request_size(inner, ih)
             self.thumb.set_placeholder(self._store, inner, ih, "image", res_w=rw, res_h=rh)
         else:
             self.thumb.resize_display(inner, ih)
@@ -939,7 +959,7 @@ class WorkGrid(QWidget):
             return [], 0
         avail = max(120, int(width) - 1)
         gap, pad, target = self.GAP, self.PAD, self.TARGET_H
-        rows: list[tuple[list[tuple[WorkCard, float]], float, bool]] = []
+        rows: list[tuple[list[tuple[WorkCard, float]], float]] = []
         i, n = 0, len(cards)
         prev_h = float(target)
         while i < n:
@@ -948,7 +968,7 @@ class WorkGrid(QWidget):
             natural = 0.0
             while i < n:
                 c = cards[i]
-                r = max(0.42, min(2.8, float(getattr(c, "_aspect", 4.0 / 3.0))))
+                r = max(_WORK_ASPECT_MIN, min(_WORK_ASPECT_MAX, float(getattr(c, "_aspect", 4.0 / 3.0))))
                 row.append((c, r))
                 sum_r += r
                 i += 1
@@ -957,25 +977,38 @@ class WorkGrid(QWidget):
                     break
             last_unfilled = (i >= n and natural < avail)
             if last_unfilled:
-                h = prev_h if rows else float(target)
                 max_h = (avail - gap * (len(row) - 1) - 2 * pad * len(row)) / max(0.01, sum_r)
-                h = min(h, max_h)
+                if rows:
+                    # 中间/末行保持上一行高度，不突然放大；放不下才缩小。
+                    h = min(prev_h, max_h)
+                else:
+                    # 只有一行且未占满：在 MAX_H 内等比放大到铺满可用宽度，
+                    # 避免 2–6 张长图缩在左上半区、右侧留下大片空白。
+                    h = min(float(self.MAX_H), max_h)
             else:
                 h = (avail - gap * (len(row) - 1) - 2 * pad * len(row)) / max(0.01, sum_r)
                 h = max(self.MIN_H, min(self.MAX_H, h))
             h = max(60.0, float(h))
-            rows.append((row, h, not last_unfilled))
+            rows.append((row, h))
             prev_h = h
         placements: list[tuple[WorkCard, int, int, int, int]] = []
         y = 0
-        for row, h, stretched in rows:
+        for row, h in rows:
             ih = max(60, int(round(h)))
             x = 0
-            for j, (card, r) in enumerate(row):
-                if stretched and j == len(row) - 1:
-                    w = max(64, avail - x)
-                else:
-                    w = max(64, int(round(r * ih)) + 2 * pad)
+            # 所有卡片都按真实宽高比决定展示宽度，不填满行尾、不拉伸/压窄。
+            # 整取宽度可能让一行累计多出 1–3px（例如 6 张卡各 +0.5px 取整），
+            # 此时把该行高度减 1px 重算，保证不越出 WorkGrid 右边界。
+            widths: list[int] = []
+            while True:
+                widths = [max(2 * pad + 12, int(round(r * ih)) + 2 * pad) for _card, r in row]
+                if sum(widths) + gap * (len(row) - 1) <= avail or ih <= 60:
+                    break
+                ih -= 1
+            for (card, r), w in zip(row, widths):
+                # 每张图都按自己的真实宽高比决定展示宽度；不再让行尾卡片硬填满
+                # 剩余宽度（宽高比不同时那会把缩略图横向拉宽/压窄）。当行高被
+                # MIN_H/MAX_H 夹紧时，右侧留少量空白即可，绝不改变图片比例。
                 placements.append((card, x, y, w, ih))
                 x += w + gap
             y += ih + self.CHROME + gap
@@ -1158,6 +1191,11 @@ class ArtistDetailDialog(QDialog):
         self._targets_dirty = False
         self._targets_populating = False
         self._pixiv_autofill_done = False
+        # 后端从导入资料（社交链接/ID）提取的爬虫目标建议；仅自动填入空目标，
+        # 用户编辑/清空过的平台与本会话移出爬虫后不再自动回填。
+        self._crawler_suggestions: dict = {}
+        self._target_user_touched: set[str] = set()
+        self._target_suggestions_suppressed = False
 
         # ---- 主分类 / 二级分类编辑（独立于 style_tags 与服务端 categories） ----
         self._tax_groups: list[dict] = []
@@ -2246,29 +2284,32 @@ class ArtistDetailDialog(QDialog):
         hl.addLayout(info, 1)
         self.left_body.addWidget(header)
 
-        # ---- 主标签 / 细分标签 ----
-        tags = QWidget(self.left_content)
-        tags.setObjectName("dtLeftBlock")
-        tflow = FlowLayout(tags, margin=0, hspacing=6, vspacing=6)
-        main_raw = str(artist.get("main_tag") or "").strip()
-        main_lab = _plain_label(main_tag_label(main_raw), "dtMainTag", wrap=False)
-        main_lab.setToolTip("主标签：" + main_tag_label(main_raw))
-        _flow_add(tflow, main_lab)
-        subs = _clean_tags(artist.get("sub_tags"))
-        if subs:
-            prefix = _plain_label("细分", wrap=False)
-            prefix.setObjectName("dtSubTagLabel")
-            prefix.setAlignment(Qt.AlignVCenter)
-            _flow_add(tflow, prefix)
-            for s in subs:
-                pill = _plain_label(s, "dtSubTag", wrap=False)
-                pill.setToolTip("细分标签：" + s)
-                pill.setAccessibleName("细分标签 " + s)
-                _flow_add(tflow, pill)
-        else:
-            empty = _plain_label("暂无细分标签", "dtSubTagEmpty", wrap=False)
-            _flow_add(tflow, empty)
-        self.left_body.addWidget(tags)
+        # ---- 主标签 / 细分标签（仅旧非头部模式保留）----
+        # 头部模式（宽屏）不再重复展示只读 chips：标签信息统一由下方的
+        # 「分类与细分标签」编辑区承载，避免同一信息出现两遍、挤占头部高度。
+        if not bool(getattr(self, "_header_mode", False)):
+            tags = QWidget(self.left_content)
+            tags.setObjectName("dtLeftBlock")
+            tflow = FlowLayout(tags, margin=0, hspacing=6, vspacing=6)
+            main_raw = str(artist.get("main_tag") or "").strip()
+            main_lab = _plain_label(main_tag_label(main_raw), "dtMainTag", wrap=False)
+            main_lab.setToolTip("主标签：" + main_tag_label(main_raw))
+            _flow_add(tflow, main_lab)
+            subs = _clean_tags(artist.get("sub_tags"))
+            if subs:
+                prefix = _plain_label("细分", wrap=False)
+                prefix.setObjectName("dtSubTagLabel")
+                prefix.setAlignment(Qt.AlignVCenter)
+                _flow_add(tflow, prefix)
+                for s in subs:
+                    pill = _plain_label(s, "dtSubTag", wrap=False)
+                    pill.setToolTip("细分标签：" + s)
+                    pill.setAccessibleName("细分标签 " + s)
+                    _flow_add(tflow, pill)
+            else:
+                empty = _plain_label("暂无细分标签", "dtSubTagEmpty", wrap=False)
+                _flow_add(tflow, empty)
+            self.left_body.addWidget(tags)
 
         # ---- 收藏 / 置顶 ----
         flags_host = QWidget(self.left_content)
@@ -3698,6 +3739,8 @@ class ArtistDetailDialog(QDialog):
                 merged["folder_id"] = self.artist.get("folder_id")
         self.artist = merged
         self.detail = res
+        raw_suggestions = res.get("crawler_suggestions")
+        self._crawler_suggestions = dict(raw_suggestions) if isinstance(raw_suggestions, dict) else {}
         self._rep_works = self._extract_reps(self.artist)
         self._detail_loaded = True
         self._detail_loading = False
@@ -4041,6 +4084,31 @@ class ArtistDetailDialog(QDialog):
             self._notify("打开图片查看器失败：" + _error_text(exc), "error")
 
     # ------------------------------------------------------------------ crawler targets
+    def _suggested_target_values(self, platform: str, artist: dict) -> list[str]:
+        """从后端建议中取该平台的有效目标；用户触碰过/移出爬虫后不再建议。"""
+        if self._target_suggestions_suppressed or platform in self._target_user_touched:
+            return []
+        suggestions = getattr(self, "_crawler_suggestions", None)
+        if not isinstance(suggestions, dict):
+            suggestions = {}
+        if not suggestions and isinstance(artist, dict):
+            embedded = artist.get("crawler_suggestions")
+            if isinstance(embedded, dict):
+                suggestions = embedded
+        raw_vals = suggestions.get(platform) if isinstance(suggestions, dict) else None
+        vals = raw_vals if isinstance(raw_vals, (list, tuple)) else ([raw_vals] if isinstance(raw_vals, str) else [])
+        out: list[str] = []
+        for val in vals:
+            if not isinstance(val, str):
+                continue
+            text = val.strip()
+            if not text:
+                continue
+            norm = normalize_target(platform, text) or text
+            if norm and not target_error(platform, norm) and norm not in out:
+                out.append(norm)
+        return out
+
     def _populate_target_inputs(self, artist: dict) -> None:
         self._targets_populating = True
         self._extra_targets = {}
@@ -4065,17 +4133,36 @@ class ArtistDetailDialog(QDialog):
                     norm = normalize_target(p, ex) or ex
                     if norm and norm != first and norm not in extras:
                         extras.append(norm)
+                auto_filled = False
+                if not first:
+                    # 仅对「抓取目标为空」且用户未编辑/清空过的平台自动填入导入资料建议，
+                    # 避免逐平台抓取或清空后又被轮询悄悄填回。
+                    suggested = self._suggested_target_values(p, artist)
+                    if suggested:
+                        first = suggested[0]
+                        auto_filled = True
+                        for sv in suggested[1:]:
+                            if sv and sv != first and sv not in extras:
+                                extras.append(sv)
                 row["edit"].blockSignals(True)
                 row["edit"].setText(first)
                 row["edit"].blockSignals(False)
                 if extras:
                     self._extra_targets[p] = extras
-                row["edit"].setToolTip(
-                    "填写 %s 目标；留空表示该平台不抓取。%s" % (
-                        PLATFORM_LABELS.get(p, p),
-                        ("\n另有已保存的 %d 个目标，保存时会一并保留。" % len(extras)) if extras else ""
+                if auto_filled:
+                    row["edit"].setToolTip(
+                        "已根据导入资料自动填入建议的 %s 目标；可修改、清空（清空后不再自动回填），或直接保存抓取。%s" % (
+                            PLATFORM_LABELS.get(p, p),
+                            ("\n另有 %d 个建议目标，保存时会一并保留。" % len(extras)) if extras else "",
+                        )
                     )
-                )
+                else:
+                    row["edit"].setToolTip(
+                        "填写 %s 目标；留空表示该平台不抓取。%s" % (
+                            PLATFORM_LABELS.get(p, p),
+                            ("\n另有已保存的 %d 个目标，保存时会一并保留。" % len(extras)) if extras else ""
+                        )
+                    )
         finally:
             self._targets_populating = False
         self._targets_dirty = False
@@ -4087,6 +4174,10 @@ class ArtistDetailDialog(QDialog):
     def _maybe_autofill_pixiv_target(self) -> None:
         """Pixiv 画师：当抓取目标为空时自动把 pixiv_id 填入 Pixiv 行（只填一次，不标脏）。"""
         if self._pixiv_autofill_done or self._closed or self._targets_populating:
+            return
+        # 用户主动编辑/清空过 Pixiv 目标，或刚把画师移出爬虫：不再用 pixiv_id 回填，
+        # 否则“清空后不再回填”的承诺会被这条旧自动填充路径打破。
+        if self._target_suggestions_suppressed or "pixiv" in self._target_user_touched:
             return
         if self._platform_busy or ("targets" in self._busy) or ("crawl" in self._busy):
             return
@@ -4122,6 +4213,8 @@ class ArtistDetailDialog(QDialog):
     def _on_target_text_changed(self, platform: str, text: str) -> None:
         if self._targets_populating or self._closed:
             return
+        # 用户主动编辑/清空该平台后，轮询与刷新都不再回填建议值。
+        self._target_user_touched.add(platform)
         self._targets_dirty = True
         self._validate_target_row(platform, text)
 
@@ -5281,6 +5374,8 @@ class ArtistDetailDialog(QDialog):
             self._crawler_notice = None
             if isinstance(self.artist.get("crawler_targets"), dict):
                 self.artist["crawler_targets"] = {}
+            # 移出爬虫后本会话不再自动回填导入资料建议目标；用户仍可手动填写。
+            self._target_suggestions_suppressed = True
             self._populate_target_inputs(self.artist)
             self._sync_poll_timer()
             self._render_middle(reset_scroll=True)

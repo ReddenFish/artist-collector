@@ -1862,6 +1862,31 @@ def _plan_cleanup(
     return to_trash, protected
 
 
+def _load_crawler_protect_ids() -> Set[str]:
+    """读取爬虫入库保护名单（data/eagle_crawler_protect.json，带 TTL）。
+
+    爬虫上传 Eagle 期间/失败回滚前后，同步任务可能并发运行；保护名单内的条目
+    暂不当作「根内多余条目」回收，避免把尚未保存作品的条目移入回收站。
+    """
+    path = STATE_FILE.parent / "eagle_crawler_protect.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(payload, dict):
+        return set()
+    try:
+        until = float(payload.get("until") or 0)
+    except (TypeError, ValueError):
+        until = 0.0
+    if until and time.time() > until:
+        return set()
+    ids = payload.get("ids")
+    if not isinstance(ids, list):
+        return set()
+    return {str(i).strip() for i in ids if str(i).strip()}
+
+
 def _summarize_planned_counts(state: Dict[str, Any]) -> str:
     keys = (
         "items_imported", "added", "restored", "existing", "updated", "trashed",
@@ -2088,11 +2113,85 @@ def _sync_impl(
         allowed_folder_ids.add(root_id)
     root_items = enumerate_root_items(root_id, root_tree) if root_real else {}
 
-    to_trash, protected = _plan_cleanup(root_items, expected_ids, allowed_folder_ids)
-    preview_planned = _extract_clean_prefix_count(str(i.get("id")) for i in to_trash)
-
     # 期望条目中已 live 的（可能位于根外/被移动，也照常复用并拉回画师文件夹）。
     existing_by_id = get_items_by_ids(sorted(expected_ids)) if expected_ids else {}
+
+    # 内容级去重：同一画师（或跨画师）可能有多个作品 ID 指向完全相同的图片字节
+    # （例如 Pixiv 重复投稿）。Eagle 会按文件内容判重并弹出「重复添加提示」，
+    # 导致同步无限重试/失败。这里用 SHA-256 识别：若同内容已有 live 条目或本轮
+    # 已安排入库，则跳过多余条目，不把它计入期望/失败。
+    content_hash_cache: Dict[str, str] = {}
+
+    def _entry_content_hash(entry: Dict[str, Any]) -> str:
+        iid = str(entry.get("id") or "")
+        if iid in content_hash_cache:
+            return content_hash_cache[iid]
+        path = str(entry.get("image") or "")
+        digest = ""
+        if path and os.path.isfile(path):
+            try:
+                h = hashlib.sha256()
+                with open(path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        h.update(chunk)
+                digest = h.hexdigest()
+            except OSError:
+                digest = ""
+        content_hash_cache[iid] = digest
+        return digest
+
+    content_live: Dict[str, str] = {}
+    for plan in selected_plans:
+        for entry in plan["entries"]:
+            iid = str(entry["id"])
+            if iid not in existing_by_id:
+                continue
+            digest = _entry_content_hash(entry)
+            if digest:
+                content_live.setdefault(digest, iid)
+    content_pending: Dict[str, str] = {}
+    duplicate_skip: Dict[str, str] = {}
+    for plan in selected_plans:
+        for entry in plan["entries"]:
+            iid = str(entry["id"])
+            if iid in existing_by_id or entry.get("eagle_native"):
+                continue
+            digest = _entry_content_hash(entry)
+            if not digest:
+                continue
+            if digest in content_live:
+                duplicate_skip[iid] = content_live[digest]
+            elif digest in content_pending:
+                duplicate_skip[iid] = content_pending[digest]
+            else:
+                content_pending[digest] = iid
+    if duplicate_skip:
+        for plan in selected_plans:
+            before = len(plan["entries"])
+            plan["entries"] = [e for e in plan["entries"] if str(e.get("id") or "") not in duplicate_skip]
+            plan["content_duplicates"] = before - len(plan["entries"])
+        expected_ids.difference_update(duplicate_skip.keys())
+        log(
+            f"内容去重：{len(duplicate_skip)} 件与已有/本轮已采集条目内容完全相同（SHA-256），跳过重复入库。"
+        )
+        for dup_id, owner_id in list(duplicate_skip.items())[:5]:
+            log(f"  = 跳过重复内容：{dup_id}（同 {owner_id}）")
+
+    to_trash, protected = _plan_cleanup(root_items, expected_ids, allowed_folder_ids)
+    protect_ids = _load_crawler_protect_ids() - expected_ids
+    if protect_ids and to_trash:
+        keep: List[Dict[str, Any]] = []
+        remain: List[Dict[str, Any]] = []
+        for item in to_trash:
+            if str(item.get("id") or "") in protect_ids:
+                keep.append(item)
+            else:
+                remain.append(item)
+        if keep:
+            protected.extend(keep)
+            to_trash = remain
+            log(f"爬虫保护：暂缓回收 {len(keep)} 件刚由爬虫入库的条目（等待作品保存或回滚）。")
+    preview_planned = _extract_clean_prefix_count(str(i.get("id")) for i in to_trash)
 
     base = _base_state(prev_state, root_name, root_id, library)
     failures: List[Dict[str, Any]] = []
@@ -2103,7 +2202,7 @@ def _sync_impl(
     restored = 0
     existing_count = 0
     updated = 0
-    skipped_duplicates = sum(int(p.get("duplicates") or 0) for p in all_plans)
+    skipped_duplicates = sum(int(p.get("duplicates") or 0) for p in all_plans) + len(duplicate_skip)
     processed_artists = 0
 
     prev_folders: Dict[str, Dict[str, Any]] = {}

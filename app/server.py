@@ -102,6 +102,10 @@ try:
 except Exception:  # pragma: no cover - 关联链接 sidecar 模块缺失时仅返回空列表
     crawl_links_api = None
 try:
+    import chrome_bridge as chrome_bridge_api
+except Exception:  # pragma: no cover - Chrome 登录态采集桥缺失时路由返回 503
+    chrome_bridge_api = None
+try:
     from curated_lock import (
         acquire as acquire_curated_lock,
         CuratedLockTimeout as _CuratedLockTimeout,
@@ -3979,6 +3983,10 @@ class CrawlerManager:
         self._state = load_crawler_state_file(cfg)
         self._last_save = 0.0
         self._last_phase = ""
+        self._cancel_event = threading.Event()
+        # Eagle 本地缓存补入库：后台单线程重试，避免阻塞 crawl/定时同步或并发写 Eagle。
+        self._eagle_retry_busy = False
+        self._last_eagle_retry_attempt = 0.0
         if self._state.get("running"):
             now = fmt_dt(now_local())
             self._state.update({
@@ -4015,6 +4023,155 @@ class CrawlerManager:
     def running(self):
         with self._lock:
             return bool(self._state.get("running"))
+
+    def cancel(self):
+        """请求取消当前抓取任务；当前平台采集在下一个安全边界（通常 0.2 秒内）停止。"""
+        with self._lock:
+            if not self._state.get("running"):
+                return False
+            self._cancel_event.set()
+            self._state["cancel_requested"] = True
+            self._state["cancelled"] = False
+            current = self._state.get("current")
+            if isinstance(current, dict):
+                current["message"] = "正在取消抓取任务，等待当前步骤安全收尾…"
+            self._save_locked()
+            return True
+
+    # -- Eagle 本地缓存补入库 -------------------------------------------------
+    def pending_eagle_artists(self):
+        with self._lock:
+            results = self._state.get("results")
+            if not isinstance(results, dict):
+                return []
+            return [
+                aid for aid, entry in results.items()
+                if isinstance(entry, dict) and entry.get("eagle_pending")
+                and to_int(entry.get("count"), 0) > 0
+            ]
+
+    def kick_eagle_retry(self, force=False, artist_id=""):
+        """非阻塞触发一次本地缓存补入库；同一时间只有一个后台重试线程。"""
+        with self._lock:
+            if self._eagle_retry_busy or self._state.get("running"):
+                return False
+            pending = [
+                aid for aid, entry in (self._state.get("results") or {}).items()
+                if isinstance(entry, dict) and entry.get("eagle_pending")
+                and to_int(entry.get("count"), 0) > 0
+            ]
+            if artist_id:
+                pending = [aid for aid in pending if aid == artist_id]
+            if not pending:
+                return False
+            now = time.monotonic()
+            if not force and (now - self._last_eagle_retry_attempt) < 20.0:
+                return False
+            self._last_eagle_retry_attempt = now
+            self._eagle_retry_busy = True
+        thread = threading.Thread(
+            target=self._eagle_retry_worker, args=(pending,),
+            name="crawler-eagle-retry", daemon=True,
+        )
+        thread.start()
+        return True
+
+    def _eagle_retry_worker(self, pending):
+        try:
+            for aid in pending[:2]:
+                if self.running():
+                    break
+                try:
+                    self._retry_one_eagle(aid)
+                except Exception as exc:  # noqa: BLE001 - 单件失败不影响其他画师，保持 pending 待下次重试
+                    traceback.print_exc()
+                    self._mark_eagle_retry_error(aid, "%s: %s" % (type(exc).__name__, exc))
+        finally:
+            with self._lock:
+                self._eagle_retry_busy = False
+
+    def _mark_eagle_retry_error(self, artist_id, message):
+        with self._lock:
+            entry = (self._state.get("results") or {}).get(artist_id)
+            if isinstance(entry, dict) and entry.get("eagle_pending"):
+                entry["eagle_last_retry"] = fmt_dt(now_local())
+                entry["eagle_error"] = to_str(message)[:300]
+                self._save_locked()
+
+    def _retry_one_eagle(self, artist_id):
+        """用本地缓存的作品与图片补做 Eagle 入库；成功后把 works 改回 Eagle 媒体 URL。"""
+        doc = load_crawler_works_doc(self.cfg, artist_id)
+        if not isinstance(doc, dict):
+            self._mark_eagle_retry_error(artist_id, "本地缓存作品文件不存在")
+            return False
+        works = [dict(w) for w in (doc.get("works") or []) if isinstance(w, dict)]
+        local_works = [
+            w for w in works
+            if not str(w.get("image") or "").startswith(("http://", "https://"))
+        ]
+        now_text = fmt_dt(now_local())
+        if not local_works:
+            # 没有待补入库的本地图片：只清理 pending 标记。
+            with self._lock:
+                entry = (self._state.get("results") or {}).get(artist_id)
+                if isinstance(entry, dict):
+                    entry.pop("eagle_pending", None)
+                    entry.pop("eagle_error", None)
+                    self._save_locked()
+            return True
+        if eagle_media_api is None:
+            raise RuntimeError("Eagle 媒体模块不可用")
+        _available, _warning, raw_doc, _artists = self.repo.snapshot()
+        raw_artists = raw_doc.get("artists") if isinstance(raw_doc, dict) else None
+        raw_artist = next(
+            (a for a in (raw_artists or []) if isinstance(a, dict) and to_str(a.get("id")) == artist_id),
+            None,
+        )
+        if raw_artist is None:
+            self._mark_eagle_retry_error(artist_id, "画师已不存在")
+            return False
+        folder_id = to_str(raw_artist.get("eagle_folder_id")).strip()
+        if not folder_id:
+            ids = _eagle_folder_ids_for_artist(self.cfg, raw_artist, artist_id)
+            if ids:
+                folder_id = ids[0]
+        if not folder_id:
+            folder_id = eagle_media_api.ensure_artist_folder(
+                raw_artist, self.cfg.data_dir, artist_id=artist_id,
+            )
+        if not folder_id:
+            raise RuntimeError("画师尚未关联 Eagle 文件夹")
+        updated = eagle_media_api.upload_crawler_works(
+            raw_artist, works, self.cfg.media_dir,
+            folder_id=folder_id, base_url=self.public_base_url,
+            data_dir=self.cfg.data_dir, timeout=90.0,
+        )
+        for work in updated:
+            work["storage"] = "eagle"
+            work.pop("eagle_error", None)
+        doc["works"] = updated
+        doc["eagle_pending"] = False
+        doc.pop("eagle_error", None)
+        works_path = _crawler_works_path(self.cfg, artist_id)
+        if works_path is None:
+            raise RuntimeError("无法定位本地缓存作品文件")
+        atomic_write_json(works_path, doc)
+        with self._lock:
+            entry = (self._state.get("results") or {}).get(artist_id)
+            if not isinstance(entry, dict):
+                entry = {}
+                self._state.setdefault("results", {})[artist_id] = entry
+            entry.update({
+                "status": "ok",
+                "count": len(updated),
+                "message": "Eagle 补入库成功：%d 件作品" % len(updated),
+                "updated_at": now_text,
+            })
+            entry.pop("eagle_pending", None)
+            entry.pop("eagle_error", None)
+            entry.pop("eagle_last_retry", None)
+            self._save_locked()
+        return True
 
     def _eagle_info_locked(self):
         try:
@@ -4092,33 +4249,39 @@ class CrawlerManager:
             "artists": entries,
         }
 
-    def _claim_locked(self, artist_ids, trigger, sync_eagle, only_platform=None):
+    def _claim_locked(self, artist_ids, trigger, sync_eagle, only_platform=None, incremental=True):
         if self._state.get("running"):
             raise ApiError(409, "crawler_busy", "爬虫任务正在进行中，请等待当前任务结束。")
+        if getattr(self, "_eagle_retry_busy", False):
+            raise ApiError(409, "crawler_busy", "正在重试 Eagle 补入库，请稍候再开始抓取。")
         if not artist_ids:
             raise ApiError(400, "no_artists", "爬虫列表为空，请先把画师加入爬虫列表。")
         self._state.update({
             "running": True,
             "platform": only_platform or None,
+            "incremental": bool(incremental),
             "current": {"artist_id": "", "artist_name": "", "phase": "", "done": 0, "total": 0, "message": "任务排队中…"},
             "started_at": fmt_dt(now_local()),
             "finished_at": None,
             "last_error": None,
+            "cancel_requested": False,
+            "cancelled": False,
             "eagle": {"triggered": False, "message": ""},
         })
+        self._cancel_event.clear()
         self._save_locked()
 
-    def start(self, artist_ids, trigger="crawl", sync_eagle=True, only_platform=None):
+    def start(self, artist_ids, trigger="crawl", sync_eagle=True, only_platform=None, incremental=True):
         queue = [to_str(item) for item in artist_ids if to_str(item)]
         queue = list(dict.fromkeys(queue))
         platform = to_str(only_platform).strip() or None
         if platform is not None and platform not in CRAWLER_PLATFORMS:
             raise ValueError("不支持的平台：%s" % platform)
         with self._lock:
-            self._claim_locked(queue, trigger, sync_eagle, platform)
+            self._claim_locked(queue, trigger, sync_eagle, platform, incremental=incremental)
         thread = threading.Thread(
             target=self._run_thread,
-            args=(queue, bool(sync_eagle), trigger, platform),
+            args=(queue, bool(sync_eagle), trigger, platform, bool(incremental)),
             name="crawler",
             daemon=True,
         )
@@ -4142,12 +4305,16 @@ class CrawlerManager:
                 self._last_phase = to_str(phase)
                 self._save_locked()
 
-    def _run_thread(self, queue, sync_eagle, trigger, only_platform=None):
+    def _run_thread(self, queue, sync_eagle, trigger, only_platform=None, incremental=True):
         any_completed = False
+        cancelled = False
         last_error = None
         platform_label = CRAWLER_LABELS.get(only_platform or "", only_platform or "")
         try:
             for artist_id in queue:
+                if self._cancel_event.is_set():
+                    cancelled = True
+                    break
                 available, warning, doc, artists = self.repo.snapshot()
                 artist = next((a for a in artists if to_str(a.get("id")) == artist_id), None)
                 if artist is None:
@@ -4191,6 +4358,24 @@ class CrawlerManager:
                     continue
                 safe_mode = bool(self.settings.get().get("safe_mode", True))
                 progress = lambda phase, done, total, message, aid=artist_id, name=artist_name: self._on_progress(aid, name, phase, done, total, message)  # noqa: E731
+                # Eagle 入库需要画师文件夹：优先用显式绑定/state 映射，缺失时自动按
+                # 「画师收集器/<主分类>/<画师名>」创建并回写 state，避免抓完才报未关联。
+                eagle_folder_id = to_str(artist.get("eagle_folder_id")).strip()
+                if not eagle_folder_id:
+                    try:
+                        _folder_ids = _eagle_folder_ids_for_artist(self.cfg, artist, artist_id)
+                    except Exception:
+                        _folder_ids = []
+                    if _folder_ids:
+                        eagle_folder_id = _folder_ids[0]
+                if not eagle_folder_id and eagle_media_api is not None:
+                    try:
+                        eagle_folder_id = eagle_media_api.ensure_artist_folder(
+                            artist, self.cfg.data_dir, artist_id=artist_id,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - 建夹失败仍继续抓取，入库时给出明确错误
+                        traceback.print_exc()
+                        print("[crawler] 自动确保 Eagle 画师文件夹失败：%s" % exc, flush=True)
                 entry = None
                 try:
                     crawl_kwargs = {
@@ -4205,16 +4390,31 @@ class CrawlerManager:
                         if "eagle_upload" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
                             crawl_kwargs.update({
                                 "eagle_upload": True,
-                                "eagle_folder_id": to_str(artist.get("eagle_folder_id")).strip(),
+                                "eagle_folder_id": eagle_folder_id,
                                 "eagle_artist": artist,
                                 "eagle_base_url": self.public_base_url,
                                 "eagle_data_dir": str(self.cfg.data_dir),
                             })
+                        if "cancel_event" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+                            crawl_kwargs["cancel_event"] = self._cancel_event
+                        if "incremental" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+                            crawl_kwargs["incremental"] = bool(incremental)
                     except (TypeError, ValueError):
                         pass
                     result = module.crawl_artist(artist_id, targets, **crawl_kwargs)
                     if not isinstance(result, dict):
                         result = load_crawler_works_doc(self.cfg, artist_id) or {}
+                    if self._cancel_event.is_set():
+                        cancelled = True
+                        now_text = fmt_dt(now_local())
+                        with self._lock:
+                            self._state["results"][artist_id] = {
+                                "status": "cancelled", "count": 0,
+                                "message": "已取消抓取（当前结果未计入统计）。",
+                                "updated_at": now_text,
+                            }
+                            self._save_locked()
+                        break
                     works = [work for work in (result.get("works") or []) if isinstance(work, dict)]
                     count = len(works)
                     errors = []
@@ -4235,20 +4435,74 @@ class CrawlerManager:
                     if only_platform:
                         source_info = sources.get(only_platform)
                         selected_count = to_int(source_info.get("count"), 0) if isinstance(source_info, dict) else 0
+                    eagle_pending = bool(result.get("eagle_pending"))
+                    eagle_error = to_str(result.get("eagle_error"))
+                    incremental_result = bool(result.get("incremental", False))
+                    new_count = to_int(result.get("new_count"), selected_count if incremental_result else count)
+                    total_count = to_int(result.get("total_count"), count)
+                    if incremental_result and total_count <= 0:
+                        total_count = count
                     if only_platform:
-                        if selected_count > 0:
+                        if incremental_result:
+                            if count > 0:
+                                status = "ok"
+                                if new_count > 0:
+                                    message = "增量更新：%s 新增 %d 件，当前共 %d 件作品" % (
+                                        platform_label, new_count, count,
+                                    )
+                                else:
+                                    message = "增量更新：%s 未发现新作品，当前共 %d 件作品" % (
+                                        platform_label, count,
+                                    )
+                                if errors and not eagle_pending:
+                                    message += (
+                                        "（来源错误，已保留旧作品）" if new_count == 0
+                                        else "（部分内容受限）"
+                                    )
+                            elif errors:
+                                status = "error"
+                                message = errors[0][:200]
+                            else:
+                                status = "empty"
+                                message = "未找到 %s 作品" % platform_label
+                        elif (selected_count > 0 or count > 0) and (count > 0 or not errors):
                             status = "ok"
-                            message = "抓取完成：%s 新增/更新 %d 件，当前共 %d 件作品" % (
-                                platform_label, selected_count, count,
-                            )
+                            if count > 0:
+                                message = "抓取完成：%s 新增/更新 %d 件，当前共 %d 件作品" % (
+                                    platform_label, selected_count, count,
+                                )
+                            else:
+                                message = "抓取完成：%s 返回 %d 件，当前共 0 件作品" % (
+                                    platform_label, selected_count,
+                                )
                             if errors:
                                 message += "（部分内容受限）"
                         elif errors:
+                            # 例如：来源返回 13 件，但 Eagle 入库失败导致 works 为空；
+                            # 必须展示真实错误，不能误报为「抓取完成」。
                             status = "error"
                             message = errors[0][:200]
                         else:
                             status = "empty"
                             message = "未找到 %s 作品" % platform_label
+                    elif incremental_result:
+                        if count > 0:
+                            status = "ok"
+                            if new_count > 0:
+                                message = "增量更新：新增 %d 件，当前共 %d 件作品" % (new_count, count)
+                            else:
+                                message = "增量更新：未发现新作品，当前共 %d 件作品" % count
+                            if errors and not eagle_pending:
+                                message += (
+                                    "（来源错误，已保留旧作品）" if new_count == 0
+                                    else "（部分来源受限）"
+                                )
+                        elif errors:
+                            status = "error"
+                            message = errors[0][:200]
+                        else:
+                            status = "empty"
+                            message = "未找到新作品"
                     elif count > 0:
                         status = "ok"
                         message = "抓取完成：%d 件作品" % count
@@ -4260,7 +4514,22 @@ class CrawlerManager:
                     else:
                         status = "empty"
                         message = "未找到作品"
+                    if eagle_pending and count > 0:
+                        # 本地缓存已落盘并可查看，Eagle 入库失败只作为延迟任务，不把抓取标成失败。
+                        added_for_msg = new_count if incremental_result else max(selected_count, count)
+                        if only_platform:
+                            message = "已本地缓存：%s 新增/更新 %d 件，共 %d 件；%s（将自动重试入库）" % (
+                                platform_label, added_for_msg, count,
+                                eagle_error or "Eagle 入库失败",
+                            )
+                        else:
+                            message = "已本地缓存：新增 %d 件，共 %d 件作品；%s（将自动重试入库）" % (
+                                added_for_msg, count, eagle_error or "Eagle 入库失败",
+                            )
                     entry = {"status": status, "count": count, "message": message, "updated_at": now_text}
+                    if eagle_pending and count > 0:
+                        entry["eagle_pending"] = True
+                        entry["eagle_error"] = eagle_error[:300]
                     if status in ("ok", "empty"):
                         any_completed = True
                         try:
@@ -4275,6 +4544,17 @@ class CrawlerManager:
                     if status == "error":
                         last_error = message
                 except Exception as exc:
+                    if self._cancel_event.is_set() or exc.__class__.__name__ == "CrawlCancelled":
+                        cancelled = True
+                        now_text = fmt_dt(now_local())
+                        with self._lock:
+                            self._state["results"][artist_id] = {
+                                "status": "cancelled", "count": 0,
+                                "message": "已取消抓取。",
+                                "updated_at": now_text,
+                            }
+                            self._save_locked()
+                        break
                     traceback.print_exc()
                     entry = {
                         "status": "error", "count": 0,
@@ -4292,10 +4572,14 @@ class CrawlerManager:
                     "running": False,
                     "finished_at": fmt_dt(now_local()),
                     "last_error": last_error,
+                    "cancel_requested": False,
+                    "cancelled": cancelled,
                     "current": {"artist_id": "", "artist_name": "", "phase": "", "done": 0, "total": 0, "message": ""},
                 })
                 self._save_locked()
-            if sync_eagle and any_completed:
+            if cancelled:
+                eagle_info = {"triggered": False, "message": "抓取任务已取消，未触发 Eagle 同步。"}
+            elif sync_eagle and any_completed:
                 try:
                     self.eagle.start(trigger="crawler")
                     eagle_info = {"triggered": True, "message": "已自动启动 Eagle 同步。"}
@@ -4317,6 +4601,8 @@ class CrawlerManager:
                     "running": False,
                     "finished_at": fmt_dt(now_local()),
                     "last_error": ("爬虫任务内部错误：%s" % exc)[:200],
+                    "cancel_requested": False,
+                    "cancelled": False,
                     "current": {"artist_id": "", "artist_name": "", "phase": "", "done": 0, "total": 0, "message": ""},
                     "eagle": {"triggered": False, "message": "任务异常结束。"},
                 })
@@ -4623,6 +4909,9 @@ class Scheduler(threading.Thread):
         self.last_tick = None
         self.last_error = None
         self.last_trigger = None
+        # 定时同步完成后再做一轮已配置画师的增量抓取（新作品→Eagle）。
+        self._auto_crawl_pending = False
+        self.last_auto_crawl = None
 
     def stop(self):
         self._stop_event.set()
@@ -4642,27 +4931,68 @@ class Scheduler(threading.Thread):
             self.alive = False
 
     def tick_once(self):
+        # 本地缓存补入库：Eagle 临时不可用/超时后，随定时线程低频重试（非阻塞）。
+        try:
+            self.ctx.crawler.kick_eagle_retry()
+        except Exception:
+            traceback.print_exc()
         settings = self.ctx.settings
         sync = self.ctx.sync
         enabled, due = settings.ensure_next_run(now_local())
-        if not enabled or due is None:
-            return
         now = now_local()
-        if now < due:
+        if enabled and due is not None and now >= due and not sync.is_running():
+            try:
+                sync.start(trigger="schedule")
+                self.last_trigger = fmt_dt(now)
+                self._auto_crawl_pending = True
+            except ApiError as exc:
+                if exc.code == "sync_script_missing":
+                    sync.record_missing_attempt(trigger="schedule")
+                    self.last_trigger = fmt_dt(now)
+                    self._auto_crawl_pending = True
+                elif exc.code == "sync_busy":
+                    pass
+                else:
+                    raise
+        if not self._auto_crawl_pending:
             return
         if sync.is_running():
             return
+        self._auto_crawl_pending = False
         try:
-            sync.start(trigger="schedule")
-            self.last_trigger = fmt_dt(now)
+            self._start_auto_crawl(settings.get())
         except ApiError as exc:
-            if exc.code == "sync_script_missing":
-                sync.record_missing_attempt(trigger="schedule")
-                self.last_trigger = fmt_dt(now)
-            elif exc.code == "sync_busy":
-                pass
-            else:
-                raise
+            self.last_error = "自动增量抓取：%s" % exc.message
+        except Exception as exc:
+            self.last_error = "自动增量抓取：%s: %s" % (type(exc).__name__, exc)
+            traceback.print_exc()
+
+    def _start_auto_crawl(self, settings):
+        """同步结束后，对已配置且有抓取目标的画师启动增量抓取；只抓 sources 选中的平台。"""
+        crawler = self.ctx.crawler
+        if crawler.running():
+            self._auto_crawl_pending = True
+            return
+        sources = {str(s).strip().lower() for s in (settings.get("sources") or []) if str(s).strip()}
+        doc, _warning = load_artists_doc(self.ctx.cfg)
+        artists = (doc or {}).get("artists") or []
+        artist_ids = []
+        for artist in artists:
+            if not isinstance(artist, dict):
+                continue
+            aid = to_str(artist.get("id")).strip()
+            targets = _normalize_crawler_targets(artist.get("crawler_targets"), strict=False)
+            # 仅抓 settings.sources 中启用的平台，且必须有非空目标；无目标（例如仅导入未配置）不抓。
+            active = {k: v for k, v in targets.items() if k in sources and _targets_active({k: v})}
+            if aid and active:
+                artist_ids.append(aid)
+        if not artist_ids:
+            return
+        crawler.start(
+            artist_ids, trigger="schedule", sync_eagle=bool(settings.get("sync_eagle", True)),
+            incremental=True,
+        )
+        self.last_auto_crawl = fmt_dt(now_local())
 
 
 # ---------------------------------------------------------------------------
@@ -4684,6 +5014,12 @@ class AppContext:
                 auth_path = (Path(cfg.data_dir) / "crawler_auth.json").resolve()
                 if auth_path != (DEFAULT_ROOT / "data" / "crawler_auth.json").resolve():
                     crawler_auth_api.AUTH_FILE = auth_path
+            except Exception:  # pragma: no cover
+                traceback.print_exc()
+        # Chrome 登录态采集桥的状态/Cookie 文件也必须落在本次 data_dir（隔离预览不污染真实 data）。
+        if chrome_bridge_api is not None:
+            try:
+                chrome_bridge_api.configure(data_dir=str(cfg.data_dir))
             except Exception:  # pragma: no cover
                 traceback.print_exc()
         # 软件内登录窗口：会话状态/线程由 AppContext 持有；实例化时不启动浏览器。
@@ -5334,6 +5670,11 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
         if method == "OPTIONS":
             self.send_response(204)
             self.send_header("Allow", "GET, HEAD, POST, PATCH, DELETE, OPTIONS")
+            raw_path = urllib.parse.urlsplit(self.path).path or ""
+            if raw_path.startswith("/api/chrome-bridge/"):
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -5369,6 +5710,48 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
         ctx = self.server.ctx
         is_get = method in ("GET", "HEAD")
         allow = lambda value: {"Allow": value}  # noqa: E731
+
+        # Chrome 登录态采集桥（task-57）：扩展后台通过本地 HTTP 拉任务/回传结果。
+        # 只暴露在线状态与任务队列，绝不返回 Cookie 明文。
+        if api and api[0] == "chrome-bridge":
+            if chrome_bridge_api is None:
+                raise ApiError(503, "chrome_bridge_unavailable", "Chrome 登录态采集桥模块不可用（app/chrome_bridge.py 加载失败）。")
+            cors = {"Access-Control-Allow-Origin": "*"}
+            sub = api[1:]
+            if sub == ["status"]:
+                if not is_get:
+                    raise ApiError(405, "method_not_allowed", "该接口仅支持 GET。", headers=allow("GET, HEAD"))
+                self._send_json(200, chrome_bridge_api.status(), extra_headers=cors)
+                return
+            if sub == ["heartbeat"]:
+                if method != "POST":
+                    raise ApiError(405, "method_not_allowed", "该接口仅支持 POST。", headers=allow("POST, OPTIONS"))
+                body = self._read_json_body()
+                try:
+                    payload = chrome_bridge_api.heartbeat(body)
+                except chrome_bridge_api.ChromeBridgeError as exc:
+                    raise ApiError(400, "invalid_bridge_heartbeat", str(exc))
+                except OSError as exc:
+                    raise ApiError(500, "bridge_state_save_failed", "保存 Chrome 登录态采集桥状态失败：%s" % str(exc)[:160])
+                self._send_json(200, payload, extra_headers=cors)
+                return
+            if sub == ["poll"]:
+                if not is_get:
+                    raise ApiError(405, "method_not_allowed", "该接口仅支持 GET。", headers=allow("GET, HEAD"))
+                worker_id = self._q("worker_id", "chrome-extension")
+                self._send_json(200, chrome_bridge_api.poll(worker_id or "chrome-extension"), extra_headers=cors)
+                return
+            if sub == ["result"]:
+                if method != "POST":
+                    raise ApiError(405, "method_not_allowed", "该接口仅支持 POST。", headers=allow("POST, OPTIONS"))
+                body = self._read_json_body()
+                try:
+                    payload = chrome_bridge_api.result(body)
+                except chrome_bridge_api.ChromeBridgeError as exc:
+                    raise ApiError(400, "invalid_bridge_result", str(exc))
+                self._send_json(200, payload, extra_headers=cors)
+                return
+            raise ApiError(404, "not_found", "接口不存在。")
 
         # 关注列表（收件箱/手动预览更新）业务集中在 app/following.py，这里仅做分派。
         if api and api[0] == "following":
@@ -5865,10 +6248,16 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
                 raw_sync = body.get("sync_eagle", True)
                 if not isinstance(raw_sync, bool):
                     raise ApiError(400, "invalid_sync_eagle", "sync_eagle 必须是布尔值。")
+                raw_incremental = body.get("incremental", True)
+                if not isinstance(raw_incremental, bool):
+                    raise ApiError(400, "invalid_incremental", "incremental 必须是布尔值。")
                 if ctx.crawler.running():
                     raise ApiError(409, "crawler_busy", "爬虫任务正在进行中，请等待当前任务结束。")
                 artist, backup = ctx.repo.set_crawler_targets(artist_id, targets)
-                job = ctx.crawler.start([artist_id], trigger="manual", sync_eagle=raw_sync, only_platform=platform)
+                job = ctx.crawler.start(
+                    [artist_id], trigger="manual", sync_eagle=raw_sync,
+                    only_platform=platform, incremental=raw_incremental,
+                )
                 if platform:
                     message = "已保存爬虫目标，正在后台抓取 %s 作品；完成后将自动同步 Eagle。" % CRAWLER_LABELS.get(platform, platform)
                 else:
@@ -5891,6 +6280,37 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
             self._send_json(200, ctx.crawler.status_payload())
             return
 
+        if api == ["crawler", "cancel"]:
+            if method != "POST":
+                raise ApiError(405, "method_not_allowed", "该接口仅支持 POST。", headers=allow("POST"))
+            cancelled = ctx.crawler.cancel()
+            if cancelled:
+                self._send_json(200, {"ok": True, "cancelled": True, "message": "已请求取消抓取任务，当前步骤收尾后停止。"})
+            else:
+                self._send_json(200, {"ok": True, "cancelled": False, "message": "当前没有正在进行的抓取任务。"})
+            return
+
+        if api == ["crawler", "retry-eagle"]:
+            if method != "POST":
+                raise ApiError(405, "method_not_allowed", "该接口仅支持 POST。", headers=allow("POST"))
+            body = self._read_json_body() if getattr(self, "_raw_body", b"").strip() else {}
+            artist_id = to_str(body.get("artist_id")).strip()
+            pending = ctx.crawler.pending_eagle_artists()
+            if artist_id and artist_id not in pending:
+                self._send_json(200, {
+                    "ok": True, "queued": False, "pending": len(pending),
+                    "message": "该画师没有待补入库的本地缓存作品。",
+                })
+                return
+            queued = ctx.crawler.kick_eagle_retry(force=True, artist_id=artist_id)
+            self._send_json(200, {
+                "ok": True,
+                "queued": bool(queued),
+                "pending": len(pending),
+                "message": "已开始用本地缓存重试 Eagle 入库。" if queued else "已有补入库任务在进行，或当前正在抓取。",
+            })
+            return
+
         if api == ["crawler", "run"]:
             if method != "POST":
                 raise ApiError(405, "method_not_allowed", "该接口仅支持 POST。", headers=allow("POST"))
@@ -5898,6 +6318,9 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
             raw_sync = body.get("sync_eagle", True)
             if not isinstance(raw_sync, bool):
                 raise ApiError(400, "invalid_sync_eagle", "sync_eagle 必须是布尔值。")
+            raw_incremental = body.get("incremental", True)
+            if not isinstance(raw_incremental, bool):
+                raise ApiError(400, "invalid_incremental", "incremental 必须是布尔值。")
             if ctx.crawler.running():
                 raise ApiError(409, "crawler_busy", "爬虫任务正在进行中，请等待当前任务结束。")
             artist_id = to_str(body.get("artist_id")).strip()
@@ -5926,7 +6349,10 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
                 if not artist_ids:
                     raise ApiError(400, "no_artists", "爬虫列表为空，请先在画师详情页把画师加入爬虫列表。")
                 message = ("已开始重新抓取 %d 位画师的 %s 作品。" % (len(artist_ids), platform_label)) if platform else ("已开始重新抓取 %d 位画师。" % len(artist_ids))
-            job = ctx.crawler.start(artist_ids, trigger="manual", sync_eagle=raw_sync, only_platform=platform)
+            job = ctx.crawler.start(
+                artist_ids, trigger="manual", sync_eagle=raw_sync,
+                only_platform=platform, incremental=raw_incremental,
+            )
             self._send_json(202, {
                 "ok": True, "message": message, "started": True, "job": job, "artists": artist_ids,
             })

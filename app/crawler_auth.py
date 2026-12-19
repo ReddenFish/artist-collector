@@ -32,6 +32,7 @@ import json
 import os
 import tempfile
 import threading
+import urllib.parse
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +43,32 @@ AUTH_FILE = ROOT / "data" / "crawler_auth.json"
 
 PLATFORMS = ("pixiv", "twitter", "weibo")
 SUPPORTED_PLATFORMS = PLATFORMS
+
+# task-60：其余站点爬虫只读消费 Chrome 桥同步的 Cookie；这里只列允许携带
+# Cookie 的站点 API host（精确匹配，不匹配 CDN/第三方子域）。
+SITE_COOKIE_PLATFORMS = (
+    "artstation", "bilibili", "weibo", "mihuashi", "xiaohongshu", "gelbooru",
+)
+SITE_COOKIE_HOSTS = {
+    "artstation": frozenset({"www.artstation.com", "artstation.com"}),
+    "bilibili": frozenset({
+        "api.bilibili.com", "www.bilibili.com", "space.bilibili.com", "bilibili.com",
+    }),
+    "weibo": frozenset({
+        "m.weibo.cn", "weibo.cn", "www.weibo.cn",
+        "weibo.com", "www.weibo.com", "s.weibo.com",
+    }),
+    "mihuashi": frozenset({"www.mihuashi.com", "mihuashi.com", "m.mihuashi.com"}),
+    "xiaohongshu": frozenset({
+        "www.xiaohongshu.com", "xiaohongshu.com", "m.xiaohongshu.com",
+    }),
+    "gelbooru": frozenset({"gelbooru.com", "www.gelbooru.com", "api.gelbooru.com"}),
+}
+_SITE_AUTH_LABELS = {
+    "chrome": "Chrome 登录态 Cookie",
+    "crawler_auth": "本地登录 Cookie（crawler_auth 回退）",
+    "": "匿名回退（未检测到 Chrome 登录态 Cookie）",
+}
 
 MAX_COOKIE_LENGTH = 8192
 DEFAULT_DATA_DIR = ROOT / "data"
@@ -182,6 +209,93 @@ def get_headers(platform: str, extra: Optional[Mapping[str, Any]] = None) -> dic
     return headers
 
 
+def _bridge_cookie_direct(name: str) -> str:
+    """只读探测 chrome_bridge 内存中的直接同步值（不写、不打印）。"""
+    try:
+        import chrome_bridge as _bridge  # type: ignore
+    except ImportError:  # pragma: no cover - 包方式导入
+        try:
+            from app import chrome_bridge as _bridge  # type: ignore
+        except Exception:
+            return ""
+    except Exception:
+        return ""
+    cookies = getattr(_bridge, "_cookies", None)
+    if not isinstance(cookies, dict):
+        return ""
+    lock = getattr(_bridge, "_lock", None)
+    try:
+        if lock is not None:
+            with lock:
+                return str(cookies.get(name) or "")
+        return str(cookies.get(name) or "")
+    except Exception:
+        return ""
+
+
+def get_site_cookie(platform: str) -> tuple[str, str]:
+    """返回 ``(cookie, source)``；source: ``chrome`` / ``crawler_auth`` / ``""``。
+
+    task-60 只读 helper：优先 Chrome 桥同步的 Cookie，再回退旧 crawler_auth
+    （仅 weibo 有旧值）。绝不把 Cookie 值写日志、异常或返回给状态接口。
+    """
+    name = str(platform or "").strip().lower()
+    raw = ""
+    try:
+        import chrome_bridge as _bridge  # type: ignore
+        raw = str(_bridge.get_cookie(name) or "")
+    except ImportError:  # pragma: no cover - 包方式导入
+        try:
+            from app import chrome_bridge as _bridge  # type: ignore
+            raw = str(_bridge.get_cookie(name) or "")
+        except Exception:
+            raw = ""
+    except Exception:
+        raw = ""
+    if raw:
+        if name in PLATFORMS:
+            return raw, ("chrome" if _bridge_cookie_direct(name) else "crawler_auth")
+        return raw, "chrome"
+    if name in PLATFORMS:
+        try:
+            raw = str(get_cookie(name) or "")
+        except Exception:
+            raw = ""
+        if raw:
+            return raw, "crawler_auth"
+    return "", ""
+
+
+def site_cookie_mode(platform: str) -> tuple[str, str, str]:
+    """返回 ``(cookie, source, label)``；label 用于 note/errors，不含 Cookie 值。"""
+    cookie, source = get_site_cookie(platform)
+    return cookie, source, _SITE_AUTH_LABELS.get(source, _SITE_AUTH_LABELS[""])
+
+
+def site_url_allowed(platform: str, url: str) -> bool:
+    """仅当 URL 的 host 精确属于该平台站点白名单时才允许附带 Cookie。"""
+    try:
+        host = (urllib.parse.urlsplit(str(url or "")).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    return host in SITE_COOKIE_HOSTS.get(str(platform or "").strip().lower(), frozenset())
+
+
+def site_request_headers(
+    platform: str,
+    url: str,
+    extra: Optional[Mapping[str, Any]] = None,
+) -> dict[str, str]:
+    """构造只对白名单站点 host 附带 Cookie 的请求头；CDN/其它 host 永不附带。"""
+    headers = dict(extra or {})
+    cookie, _source = get_site_cookie(platform)
+    if cookie and site_url_allowed(platform, url):
+        headers["Cookie"] = cookie
+    return headers
+
+
 def save(updates: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """保存/清除若干平台 Cookie，返回最新 status。
 
@@ -260,4 +374,10 @@ __all__ = [
     "clear",
     "handle_get",
     "handle_post",
+    "SITE_COOKIE_PLATFORMS",
+    "SITE_COOKIE_HOSTS",
+    "get_site_cookie",
+    "site_cookie_mode",
+    "site_url_allowed",
+    "site_request_headers",
 ]

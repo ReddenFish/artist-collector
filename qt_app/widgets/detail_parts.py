@@ -411,6 +411,7 @@ class AsyncThumb(QLabel):
         self._circular = bool(circular)
         self._token = 0
         self._load_key = None
+        self._ref = ""
         self._dw = 0
         self._dh = 0
         self._rw = 0
@@ -440,11 +441,39 @@ class AsyncThumb(QLabel):
             self.setPixmap(store.placeholder(self._rw, self._rh, kind or self._kind))
         self.setAccessibleName("图片加载中")
 
+    @staticmethod
+    def fit_request_size(w: int, h: int, max_w: int = 900, max_h: int = 1200) -> tuple[int, int]:
+        """按显示宽高比计算 2x 请求尺寸；超出上限时等比缩小，避免裁切变形。"""
+        dw, dh = max(1, int(w)), max(1, int(h))
+        rw, rh = max(1, int(round(dw * 2))), max(1, int(round(dh * 2)))
+        scale = min(1.0, float(max_w) / float(rw), float(max_h) / float(rh))
+        if scale < 1.0:
+            rw = max(1, int(round(rw * scale)))
+            rh = max(1, int(round(rh * scale)))
+        return rw, rh
+
     def resize_display(self, w: int, h: int) -> None:
-        """只改显示尺寸（已加载的图或占位图会随 setScaledContents 缩放）。"""
-        self._dw = max(1, int(w))
-        self._dh = max(1, int(h))
+        """改显示尺寸；若已有图/在加载，按新宽高比重算请求尺寸并重载。
+
+        请求尺寸始终与显示框保持同一宽高比（等比限制在 900×1200 内），
+        因此 ``ImageStore`` 的裁剪不会切掉作品画面；旧图在新图到达前暂留显示，
+        避免拖动滑块时闪烁，旧回调由 token 丢弃。
+        """
+        ndw, ndh = max(1, int(w)), max(1, int(h))
+        changed = (ndw != self._dw or ndh != self._dh)
+        self._dw, self._dh = ndw, ndh
         self.setFixedSize(self._dw, self._dh)
+        if not changed or self._store is None:
+            return
+        rw, rh = self.fit_request_size(self._dw, self._dh)
+        if (rw, rh) == (self._rw, self._rh):
+            return
+        had_image = self._load_key is not None
+        self._rw, self._rh = rw, rh
+        self._token += 1
+        self._load_key = None
+        if had_image and self._ref:
+            self.load(self._store, self._ref)
 
     def load(self, store=None, ref=None, res_w: int | None = None, res_h: int | None = None) -> None:
         store = store or self._store
@@ -459,6 +488,7 @@ class AsyncThumb(QLabel):
                     self.setPixmap(store.placeholder(rw, rh, self._kind))
                 self._load_key = None
         ref = str(ref or "").strip()
+        self._ref = ref
         if not ref:
             return
         key = (ref, self._rw, self._rh)
@@ -478,16 +508,21 @@ class AsyncThumb(QLabel):
         store.pixmap(ref, self._rw, self._rh, callback=on_pm, owner=self)
 
     def _apply(self, pm) -> None:
+        # 以当前显示尺寸生成最终像素图：请求分辨率与显示框同宽高比，圆角/圆形
+        # 只在显示尺寸上处理，既清晰又不会在缩放后沿用旧比例的裁切。
+        dw, dh = max(1, int(self._dw)), max(1, int(self._dh))
         if self._circular:
-            shown = circle_pixmap(pm, min(self._rw, self._rh))
+            shown = circle_pixmap(pm, min(dw, dh))
             if shown is not None and not shown.isNull():
                 self.setPixmap(shown)
             return
         if self._radius > 0:
-            shown = rounded_pixmap(pm, self._rw, self._rh, self._radius)
+            shown = rounded_pixmap(pm, dw, dh, self._radius)
             if shown is not None and not shown.isNull():
                 self.setPixmap(shown)
             return
+        if pm.width() != dw or pm.height() != dh:
+            pm = pm.scaled(dw, dh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         self.setPixmap(pm)
 
 

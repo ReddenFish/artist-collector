@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""画师收集器 · 米画师 / 微博匿名抓取来源模块。
+"""画师收集器 · 米画师 / 微博抓取来源模块（task-60 支持 Chrome 登录态 Cookie）。
 
 对外接口（供 app/crawler.py 后续集成调用）::
 
@@ -10,15 +10,18 @@
                 safe_mode=True, limit=10, reporter=None)
 
 两个函数均返回 ``(works, errors, note, partial)``，且不抛出异常。
-两者都只访问无需登录的公开内容：
+两者均可在本机 Chrome 桥同步了登录 Cookie 时附带使用：
 
-* 米画师：用本机 Chrome（临时 profile，无头模式）打开公开画师主页，
+* 米画师：用本机 Chrome（临时 profile，无头模式）打开画师主页；若 Chrome 桥有
+  米画师 Cookie，则仅通过 CDP `Network.setCookie` 为 `www.mihuashi.com` 设置
+  host-only Cookie（图片 CDN 下载保持匿名），
   通过原生 CDP 捕获页面自己发出的已签名 API 响应；若捕获失败则回退到
-  无头 Chrome ``--dump-dom`` 的渲染 DOM 取作品图。不伪造签名、不登录。
-* 微博：用 Playwright 启动本机 Chrome，打开 m.weibo.cn 让新浪访客系统
-  下发**匿名**访客 Cookie（MLOGIN=0），再请求移动端公开 getIndex 接口。
-  只抓最近一页原创带图微博（跳过转发/无图）；不读取任何用户 Chrome
-  profile 或登录 Cookie。
+  无头 Chrome ``--dump-dom`` 的渲染 DOM 取作品图（DOM 回退路径不携带 Cookie）。
+  不伪造签名、不填写账号密码。
+* 微博：用 Playwright 启动本机 Chrome；若 Chrome 桥有微博 Cookie，则写入
+  `m.weibo.cn` 的 host-only 浏览器上下文并用于 getIndex 请求；否则保持旧匿名
+  访客 Cookie（MLOGIN=0）回退。图片 CDN 下载始终不携带 Cookie。
+  只抓最近一页原创带图微博（跳过转发/无图）。
 
 图片保存到 ``<media_dir>/crawler/<artist_id>/``，work 的 image/thumb 为
 相对路径 ``images/crawler/<artist_id>/<filename>``。每张图片一个 work。
@@ -49,6 +52,11 @@ try:  # task-55：全站最小请求间隔
     import crawl_policy as _crawl_policy
 except ImportError:  # pragma: no cover - 包方式导入
     from app import crawl_policy as _crawl_policy
+
+try:  # task-60：Chrome 登录态 Cookie 只读 helper
+    import crawler_auth as _crawler_auth
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawler_auth as _crawler_auth
 
 # ---------------------------------------------------------------------------
 # 常量 / 敏感词口径（与 crawler.py 一致：优先复用 importers._is_sensitive）
@@ -685,11 +693,12 @@ def _capture_mihuashi_cdp(
     profile_url: str,
     limit: int,
     deadline: float,
+    cookie: str = "",
 ) -> tuple[dict[str, Any], str]:
-    """原生 Chrome CDP 匿名捕获。返回 (state, error)。"""
+    """原生 Chrome CDP 捕获；仅有 cookie 时注入 www.mihuashi.com host-only Cookie。"""
     state: dict[str, Any] = {
         "user": None, "artworks": {}, "artwork_pages": set(), "total_pages": None,
-        "config_tags": [], "dom": {}, "cdp_error": "",
+        "config_tags": [], "dom": {}, "cdp_error": "", "auth_cookie_applied": 0,
     }
     profile_dir = tempfile.mkdtemp(prefix="mhs_crawler_cdp_")
     proc: Optional[subprocess.Popen] = None
@@ -723,6 +732,8 @@ def _capture_mihuashi_cdp(
         try:
             cdp.call("Network.enable", {"maxTotalBufferSize": 50 * 1024 * 1024, "maxResourceBufferSize": 20 * 1024 * 1024}, timeout=6.0)
             cdp.call("Network.setCacheDisabled", {"cacheDisabled": True}, timeout=4.0)
+            if cookie:
+                state["auth_cookie_applied"] = _mihuashi_apply_cookies(cdp, cookie)
             cdp.call("Page.enable", timeout=4.0)
             cdp.call("Page.navigate", {"url": profile_url}, timeout=8.0)
         except Exception as exc:  # noqa: BLE001
@@ -811,6 +822,45 @@ def _capture_mihuashi_cdp(
             pass
         time.sleep(0.3)
         shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def _cookie_pairs(cookie_header: str) -> list[tuple[str, str]]:
+    """把 Cookie 请求头拆成 (name, value) 列表；拒绝控制字符/空名，不记录原值。"""
+    pairs: list[tuple[str, str]] = []
+    for part in str(cookie_header or "").split(";"):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        value = value.strip()
+        if not name:
+            continue
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in name + value):
+            continue
+        pairs.append((name, value))
+    return pairs
+
+
+def _mihuashi_apply_cookies(cdp: Any, cookie_header: str) -> int:
+    """通过 CDP Network.setCookie 为 www.mihuashi.com 设置 host-only Cookie；返回成功数。"""
+    applied = 0
+    for name, value in _cookie_pairs(cookie_header):
+        try:
+            cdp.call(
+                "Network.setCookie",
+                {
+                    "name": name,
+                    "value": value,
+                    "url": "https://www.mihuashi.com/",
+                    "path": "/",
+                },
+                timeout=4.0,
+            )
+            applied += 1
+        except Exception:
+            continue
+    return applied
 
 
 def _dump_dom_mihuashi(chrome: str, profile_url: str, deadline: float) -> tuple[str, str]:
@@ -969,9 +1019,10 @@ def crawl_mihuashi(
     limit: int = 10,
     reporter: Any = None,
 ) -> tuple[list[dict[str, Any]], list[str], str, bool]:
-    """匿名抓取米画师公开画师主页作品（原生无头 Chrome/CDP，回退 DOM）。
+    """抓取米画师公开画师主页作品（原生无头 Chrome/CDP，回退 DOM）。
 
     返回 ``(works, errors, note, partial)``；不抛异常、不伪造数据。
+    若 Chrome 桥同步了米画师 Cookie，仅注入 www.mihuashi.com 的 host-only Cookie。
     """
     start = time.monotonic()
     deadline = start + _SOURCE_BUDGET
@@ -983,6 +1034,8 @@ def crawl_mihuashi(
     used_dom_fallback = False
     limited_more = False
     safe_skipped = 0
+    mhs_cookie, _mhs_source, mhs_auth_label = _crawler_auth.site_cookie_mode("mihuashi")
+    mhs_cookie_applied_any = False
     try:
         want_limit = _coerce_limit(limit)
         artist_key = _safe_segment(artist_id, "unknown")
@@ -1006,7 +1059,7 @@ def crawl_mihuashi(
             return works_all, errors, "；".join(notes), True
 
         if chrome is None:
-            msg = "未找到本机 Chrome（或 Edge），无法匿名渲染米画师主页；请安装本机 Chrome 或设置 CHROME_PATH 环境变量后重试，匿名不可用"
+            msg = "未找到本机 Chrome（或 Edge），无法渲染米画师主页；请安装本机 Chrome 或设置 CHROME_PATH 环境变量后重试（当前认证：%s）" % mhs_auth_label
             errors.append(msg)
             return works_all, errors, msg, True
         try:
@@ -1023,13 +1076,17 @@ def crawl_mihuashi(
                 limited_more = True
                 break
             profile_url = _MHS_PROFILE_URL % target_id
-            _emit(reporter, phase, len(works_all), want_limit, "米画师：匿名打开画师主页 %s…" % target_id)
+            _emit(reporter, phase, len(works_all), want_limit, "米画师：打开画师主页 %s…" % target_id)
             state: dict[str, Any] = {"artworks": {}, "user": None, "dom": {}}
             cdp_error = ""
             if cdp_available:
                 state, cdp_error = _capture_mihuashi_cdp(
-                    chrome, profile_url, min(want_limit, 30), min(deadline - 3.0, time.monotonic() + 45.0)
+                    chrome, profile_url, min(want_limit, 30),
+                    min(deadline - 3.0, time.monotonic() + 45.0),
+                    cookie=mhs_cookie,
                 )
+                if int(state.get("auth_cookie_applied") or 0) > 0:
+                    mhs_cookie_applied_any = True
             else:
                 cdp_error = "未安装 websocket-client，跳过原生 CDP"
             arts = _mihuashi_artworks(state)
@@ -1141,7 +1198,8 @@ def crawl_mihuashi(
                     notes.append("米画师：安全模式过滤了 %d 张疑似敏感图片，未留下可抓取作品" % safe_skipped)
                 reason = cdp_error or "未获取到作品列表"
                 errors.append(
-                    "米画师画师 %s：%s；可能是匿名页面未渲染出作品、画师 ID 不存在/已隐藏，或站点反爬限制" % (target_id, reason)
+                    "米画师画师 %s：%s；可能是页面未渲染出作品、画师 ID 不存在/已隐藏，或站点反爬/登录态限制（当前认证：%s）"
+                    % (target_id, reason, ("Chrome 登录态 Cookie" if mhs_cookie_applied_any else mhs_auth_label))
                 )
                 continue
             if not arts and not used_dom_fallback:
@@ -1176,18 +1234,32 @@ def crawl_mihuashi(
                 break
 
         # 汇总说明与 partial
+        if mhs_cookie and mhs_cookie_applied_any:
+            notes.insert(
+                0,
+                "米画师：已使用 %s（CDP 仅为 www.mihuashi.com 设置 host-only Cookie；图片 CDN 下载保持匿名）。"
+                % mhs_auth_label,
+            )
+        elif mhs_cookie:
+            notes.insert(
+                0,
+                "米画师：检测到 %s，但未能通过 CDP 注入登录 Cookie；实际请求按匿名回退，不伪造成功。"
+                % mhs_auth_label,
+            )
+        else:
+            notes.insert(0, "米画师：%s；保持匿名临时 Chrome profile。" % mhs_auth_label)
         if works_all:
             if used_dom_fallback:
-                notes.append("米画师：DOM 回退模式下作品 ID 由图片地址生成，缺少标签/点赞/创建时间/尺寸，且可能只含首屏加载的作品")
+                notes.append("米画师：DOM 回退模式下作品 ID 由图片地址生成，缺少标签/点赞/创建时间/尺寸，且可能只含首屏加载的作品；DOM 回退路径不携带登录 Cookie（匿名）")
             else:
-                notes.append("米画师：匿名仅抓取公开主页展示的作品，按每图一件计；最多 %d 张" % want_limit)
+                notes.append("米画师：仅抓取公开主页展示的作品，按每图一件计；最多 %d 张" % want_limit)
             if safe_mode:
                 notes.append("米画师没有公开的统一 NSFW 标记，安全模式仅按作品文案与标签敏感词过滤，无法保证识别未标注的敏感内容")
             elif not safe_mode:
                 notes.append("未启用安全模式；接口无统一 NSFW 标记，rating=safe 仅表示未做内容风险判定")
         elif errors:
             if not notes:
-                notes.append("米画师匿名未返回可抓取作品；本模块不伪造数据，不登录、不读取用户 Chrome Cookie/Profile")
+                notes.append("米画师未返回可抓取作品；本模块不伪造数据")
         else:
             notes.append("米画师：未获取到带图作品（可能没有公开作品或被安全模式过滤）")
         partial = bool(errors) or used_dom_fallback or limited_more or (bool(works_all) and len(works_all) < want_limit)
@@ -1221,6 +1293,50 @@ def _weibo_clean_cookie_header(cookies: list[dict[str, Any]]) -> str:
             continue
         parts.append("%s=%s" % (name, value))
     return "; ".join(parts)
+
+
+def _weibo_seed_cookies(ctx: Any, cookie_header: str) -> int:
+    """把 Chrome 微博 Cookie 写入浏览器上下文（仅 m.weibo.cn host-only）；返回注入数。"""
+    items = [
+        {"name": name, "value": value, "url": "https://m.weibo.cn/", "path": "/"}
+        for name, value in _cookie_pairs(cookie_header)
+    ]
+    if not items:
+        return 0
+    try:
+        ctx.add_cookies(items)
+        return len(items)
+    except Exception:
+        added = 0
+        for item in items:
+            try:
+                ctx.add_cookies([item])
+                added += 1
+            except Exception:
+                continue
+        return added
+
+
+def _weibo_merge_cookie_headers(
+    chrome_cookie: str,
+    ctx_cookies: list[dict[str, Any]],
+) -> str:
+    """合并 Chrome 微博 Cookie 与浏览器上下文 Cookie；Chrome 同名项优先，仅取微博域。"""
+    ordered: dict[str, str] = {}
+    for name, value in _cookie_pairs(chrome_cookie):
+        ordered.setdefault(name, value)
+    for cookie in ctx_cookies or []:
+        try:
+            name = str(cookie.get("name") or "").strip()
+            value = str(cookie.get("value") or "")
+            domain = str(cookie.get("domain") or "").lstrip(".").lower()
+        except Exception:
+            continue
+        if not name or "weibo.cn" not in domain:
+            continue
+        if name not in ordered:
+            ordered[name] = value
+    return "; ".join("%s=%s" % (name, value) for name, value in ordered.items())
 
 
 def _weibo_tags(mblog: Mapping[str, Any]) -> list[str]:
@@ -1397,7 +1513,7 @@ def crawl_weibo(
     limit: int = 10,
     reporter: Any = None,
 ) -> tuple[list[dict[str, Any]], list[str], str, bool]:
-    """匿名访客方式抓取微博最近一页原创带图微博（每图一件）。
+    """抓取微博最近一页原创带图微博（每图一件；Chrome 登录态 Cookie 优先，匿名访客回退）。
 
     返回 ``(works, errors, note, partial)``；不抛异常、不伪造数据。
     只接受数字 UID 或可解析出数字 UID 的公开主页链接；/n/<昵称> 会返回清晰错误。
@@ -1411,6 +1527,15 @@ def crawl_weibo(
     notes: list[str] = []
     stats = {"retweets": 0, "no_media": 0, "safe_skipped": 0, "long_text": 0}
     any_page_limited = False
+    wb_cookie, _wb_source, wb_auth_label = _crawler_auth.site_cookie_mode("weibo")
+    wb_cookie_used = False
+    if wb_cookie:
+        notes.append(
+            "微博：检测到 %s，将尝试写入 m.weibo.cn host-only 浏览器上下文并用于接口请求"
+            "（图片 CDN 下载保持匿名）。" % wb_auth_label
+        )
+    else:
+        notes.append("微博：%s；保持匿名访客 Cookie 回退。" % wb_auth_label)
     try:
         want_limit = _coerce_limit(limit)
         artist_key = _safe_segment(artist_id, "unknown")
@@ -1433,13 +1558,13 @@ def crawl_weibo(
 
         chrome = _find_browser()
         if chrome is None:
-            msg = "未找到本机 Chrome（或 Edge），无法启动匿名访客页面；微博匿名抓取不可用。请安装本机 Chrome 或设置 CHROME_PATH 环境变量后重试"
+            msg = "未找到本机 Chrome（或 Edge），无法启动微博浏览器页面；请安装本机 Chrome 或设置 CHROME_PATH 环境变量后重试（当前认证：%s）" % wb_auth_label
             errors.append(msg)
             return works_all, errors, msg, True
         try:
             from playwright.sync_api import sync_playwright
         except Exception as exc:  # noqa: BLE001
-            msg = "未安装 Playwright 或无法导入（%s），无法启动本机 Chrome 获取微博匿名访客 Cookie；未抓取到作品" % (str(exc)[:100] or type(exc).__name__)
+            msg = "未安装 Playwright 或无法导入（%s），无法启动本机 Chrome 获取微博 Cookie/页面；未抓取到作品" % (str(exc)[:100] or type(exc).__name__)
             errors.append(msg)
             return works_all, errors, msg, True
 
@@ -1453,7 +1578,7 @@ def crawl_weibo(
             playwright_cm = sync_playwright()
             pw = playwright_cm.__enter__()
             launch_timeout_ms = max(5000, min(30000, int((deadline - time.monotonic() - 15.0) * 1000)))
-            _emit(reporter, phase, 0, 0, "微博：启动匿名浏览器获取访客 Cookie…")
+            _emit(reporter, phase, 0, 0, "微博：启动浏览器准备访问 m.weibo.cn…")
             ctx = pw.chromium.launch_persistent_context(
                 profile_dir,
                 executable_path=chrome,
@@ -1465,14 +1590,32 @@ def crawl_weibo(
                 timeout=launch_timeout_ms,
             )
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            if wb_cookie:
+                seeded = _weibo_seed_cookies(ctx, wb_cookie)
+                if seeded > 0:
+                    wb_cookie_used = True
+                    notes.append(
+                        "微博：已使用 %s（仅写入 m.weibo.cn host-only 上下文；接口请求附带登录 Cookie，图片 CDN 下载匿名）。"
+                        % wb_auth_label
+                    )
+                else:
+                    notes.append(
+                        "微博：检测到 %s，但写入浏览器上下文失败；回退匿名访客 Cookie。" % wb_auth_label
+                    )
             try:
                 page.goto("https://m.weibo.cn/", wait_until="domcontentloaded", timeout=max(5000, min(30000, int((deadline - time.monotonic() - 10.0) * 1000))))
             except Exception as exc:  # noqa: BLE001
                 visitor_note = "打开 m.weibo.cn 首页异常：%s" % (str(exc)[:140] or type(exc).__name__)
-            # 轮询等待新浪访客系统下发匿名 Cookie（MLOGIN=0），不使用任何用户登录态
-            boot_deadline = min(deadline - 20.0, time.monotonic() + 20.0)
+            # 有 Chrome 登录态 Cookie 时无需等待匿名访客系统；否则保持旧匿名访客回退。
             last_cookie_names: list[str] = []
-            while time.monotonic() < boot_deadline:
+            if wb_cookie_used:
+                visitor_ok = True
+                try:
+                    page.wait_for_timeout(600)
+                except Exception:
+                    time.sleep(0.6)
+            boot_deadline = min(deadline - 20.0, time.monotonic() + 20.0)
+            while (not wb_cookie_used) and time.monotonic() < boot_deadline:
                 try:
                     page.wait_for_timeout(500)
                 except Exception:
@@ -1495,14 +1638,17 @@ def crawl_weibo(
                     page.wait_for_timeout(600)
                 except Exception:
                     time.sleep(0.6)
-                cookies_for_api = ctx.cookies()
-                cookie_names = {str(c.get("name") or "") for c in cookies_for_api}
-                # 万一缺失 _T_WM 但已有核心 Cookie，也继续尝试 API（由结果判断）
-                if "MLOGIN" not in cookie_names:
-                    visitor_ok = False
-                    visitor_note = "访客 Cookie 中未出现 MLOGIN=0"
+                if wb_cookie_used:
+                    _emit(reporter, phase, 0, 0, "微博：Chrome 登录态 Cookie 已注入浏览器上下文")
                 else:
-                    _emit(reporter, phase, 0, 0, "微博：匿名访客 Cookie 已就绪（MLOGIN=0）")
+                    cookies_for_api = ctx.cookies()
+                    cookie_names = {str(c.get("name") or "") for c in cookies_for_api}
+                    # 万一缺失 _T_WM 但已有核心 Cookie，也继续尝试 API（由结果判断）
+                    if "MLOGIN" not in cookie_names:
+                        visitor_ok = False
+                        visitor_note = "访客 Cookie 中未出现 MLOGIN"
+                    else:
+                        _emit(reporter, phase, 0, 0, "微博：匿名访客 Cookie 已就绪（MLOGIN=0）")
             else:
                 if not visitor_note:
                     try:
@@ -1511,11 +1657,13 @@ def crawl_weibo(
                         visitor_note = "未在限时内获得匿名访客 Cookie"
 
             if not visitor_ok:
-                errors.append("微博匿名访客初始化失败：%s；需要本机 Chrome+Playwright 且网络可访问 m.weibo.cn，未抓取到作品（不读取用户 Chrome Cookie/登录态）" % (visitor_note[:220] or "未知原因"))
-                notes.append("微博：未登录访客页面未就绪，本模块不会绕过验证码或使用登录态")
+                errors.append("微博浏览器/访客初始化失败：%s；需要本机 Chrome+Playwright 且网络可访问 m.weibo.cn，未抓取到作品（当前认证：%s）" % (visitor_note[:220] or "未知原因", wb_auth_label))
+                notes.append("微博：页面未就绪，本模块不会绕过验证码；%s" % wb_auth_label)
                 return works_all, errors, "；".join(notes), True
 
-            cookie_header = _weibo_clean_cookie_header(ctx.cookies())
+            cookie_header = _weibo_merge_cookie_headers(
+                wb_cookie if wb_cookie_used else "", ctx.cookies()
+            )
             for uid in parsed_uids:
                 if len(works_all) >= want_limit:
                     break
@@ -1555,7 +1703,7 @@ def crawl_weibo(
                         except Exception:
                             fetch_error = "HTTP 200 但响应不是有效 JSON"
                     elif status == 432:
-                        fetch_error = "HTTP 432（匿名接口被风控/访客系统拦截，空响应）"
+                        fetch_error = "HTTP 432（接口被风控/访客系统拦截，空响应）"
                     elif 300 <= status < 400:
                         fetch_error = "HTTP %d 重定向到 %s" % (status, str(response.headers.get("Location") or "")[:100])
                     else:
@@ -1564,7 +1712,7 @@ def crawl_weibo(
                     fetch_error = "requests 请求异常：%s" % (str(exc)[:130] or type(exc).__name__)
                 # 回退：仍在匿名访客页面内 fetch（同源浏览器 Cookie）
                 if payload is None:
-                    _emit(reporter, phase, len(works_all), want_limit, "微博：直连未返回 JSON，改用匿名浏览器页面内请求 UID %s…" % uid)
+                    _emit(reporter, phase, len(works_all), want_limit, "微博：直连未返回 JSON，改用浏览器页面内请求 UID %s…" % uid)
                     browser_payload, browser_status, browser_error = _weibo_fetch_json(page, api_url)
                     if browser_payload is not None:
                         payload = browser_payload
@@ -1573,8 +1721,9 @@ def crawl_weibo(
                     else:
                         fetch_error = (fetch_error + "；" if fetch_error else "") + "浏览器内请求：" + (browser_error or "无结果")
                 if payload is None:
-                    errors.append("微博 UID %s：匿名接口未返回可用 JSON（%s）；可能触发访客/风控限制或 UID 不存在，本次未获取到作品" % (uid, fetch_error[:260]))
-                    notes.append("微博匿名接口可能返回 432/HTML（访客验证），遇到该情况本模块会停止，不绕过验证码、不使用登录 Cookie")
+                    auth_now = "Chrome 登录态 Cookie" if wb_cookie_used else wb_auth_label
+                    errors.append("微博 UID %s：接口未返回可用 JSON（%s）；当前认证：%s；可能触发访客/风控限制或 UID 不存在，本次未获取到作品" % (uid, fetch_error[:260], auth_now))
+                    notes.append("微博接口可能返回 432/HTML（访客/风控验证）；遇到该情况本模块会停止，不绕过验证码（当前认证：%s）" % auth_now)
                     continue
                 if payload.get("ok") != 1:
                     detail = str(payload.get("msg") or payload.get("message") or payload.get("url") or "")[:160]
@@ -1621,7 +1770,7 @@ def crawl_weibo(
             elif not errors:
                 notes.append("微博：没有可抓取的原创带图微博（可能最近一页只有转发/文字/视频，或被安全模式过滤）")
             elif any_page_limited:
-                notes.append("微博：仅支持最近一页；当前匿名接口可能受 432/HTML 访客限制")
+                notes.append("微博：仅支持最近一页；当前接口可能受 432/HTML 访客/风控限制")
             if works_all:
                 _emit(reporter, phase, len(works_all), len(works_all), "微博：完成 %d 件作品" % len(works_all) + ("（%d 条错误）" % len(errors) if errors else ""))
             else:

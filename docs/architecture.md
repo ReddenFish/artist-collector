@@ -315,3 +315,65 @@ MainWindow
 - 真实 X/Twitter 抓取后 `linked_accounts` 落盘、真实 2.0s 限速生效、真实爬虫直传 Eagle 写入/失败回滚、真实目录颜色 PATCH、真实分隔条/瀑布流/960 自动展开，均仅由 Fake/隔离/mock/owner 证据覆盖；最终重启后的后端 21800 / Qt 6612 已加载最终代码，但真实网络登录、真实平台抓取/限速链路仍未真验；FxTwitter 上游限流已加熔断和 Jina 兜底，但 NINE/kanine41 仍可能失败；真实数据由用户实时写入 709→可能更多。
 - 代表压缩是离线批量工具结果，不把 56 个跳过项写成失败或已压缩；跳过原因 not_smaller 33 + format_or_small 23。
 - 旧 Round 28 的 95/95、R10 21/21、owner 专项、regression 23/33 等均保留在 §13/§14 与 `qt-verification.md` 历史，不得当 Round 31 收尾结论。
+
+---
+
+## 16. Chrome 登录态采集桥（2026-12-20 增补）
+
+本章补充 2026-12-20 落盘的 Chrome 登录态采集链（扩展 1.2.0 + 后端桥 + 设置页状态卡），不影响 §15 或 Round 31 收尾结论，也不计入 Round 31 QA **586/0**。用户步骤、平台行为与验收边界见 [README](../README.md) §13；Chrome 桥由 new-features-qa 独立验收并已出报告 `data/logs/qa_chrome_bridge.md`（2026-12-20 01:07:39，16,275 B）：**558 PASS / 0 FAIL**（A 后端 44 + B 设置页卡片 UI 136 + C 弹窗审计 378；owner UI 254 另列，未重复计入）；真实已登录 Chrome 端到端采集仍未验证，边界见 §16.3。**01:20 后续 task-60** 新增 ArtStation/B站/微博/米画师/小红书 Cookie 接入（仅隔离 mock 13/13；Gelbooru 未接入），属于 558/0 之后的新改动，不并入该 QA 数字，边界见 §16.3。
+
+### 16.1 组件与数据流
+
+1. **扩展采集端**（`extension/bridge.js`，由 `extension/background.js` 通过 `importScripts` 加载）：
+   - 每 8 秒经 `chrome.cookies.getAll` 读取 8 个平台域的登录 Cookie（pixiv、twitter/x、bilibili、weibo、xiaohongshu、artstation、mihuashi、gelbooru），`POST /api/chrome-bridge/heartbeat` 上报 `worker_id=chrome-extension`、版本与按平台 Cookie 快照；`chrome.alarms` 约 30 秒保活。Cookie 只在本机扩展与 `127.0.0.1`/`localhost` 后端间传递，不写日志、不发往第三方。
+   - 约每 1.2 秒 `GET /api/chrome-bridge/poll?worker_id=chrome-extension` 领取任务。对 X/Twitter、Pixiv 任务，打开后台不可见标签页并注入 `extension/content/browser_collect.js` 在已登录页面内滚动/解析，完成后 `POST /api/chrome-bridge/result` 回传结果并关闭标签页。后台标签加载最多等 28 秒；内容脚本 preview 预算 55 秒、crawl 预算 240 秒；服务端等待超时为 preview 90 秒 / crawl 300 秒。
+   - X 的页面脚本采集静态图（忽略视频/动图缩略图）；Pixiv 低频滚动并按作品取图，401/403/429、验证码或登录墙会停止后续请求。内容脚本不读取、不打印、不存储 Cookie。其他平台不会得到后台标签采集任务，只由服务端使用同步的 Cookie。
+2. **服务端桥**（`app/chrome_bridge.py`；`app/server.py` 启动时调用 `configure(data_dir=...)`）：
+   - 进程内维护在线、队列（FIFO、同一时刻一个 inflight）与等待者；`CONNECTED_TTL=40s`，无有效心跳即 `connected=false`。`configure` 可从 `data/chrome_bridge_state.json` 恢复 worker/version/最近心跳/同步时间等元数据；队列/inflight 不跨重启。
+   - `heartbeat` 更新状态并把 8 站点 Cookie 快照写入 `data/chrome_bridge_cookies.json`（代码按 0600、目录 0700 写入），其中 pixiv/twitter/weibo 同时同步到 `data/crawler_auth.json` 供既有鉴权使用。`status()` 只返回 `ok/connected/last_seen/worker_id/version/pending/inflight/cookie_platforms/cookie_sync_at`，绝不返回 Cookie 值。`collect()` 入队并等待扩展 `result`/超时；`poll()` 派发任务；`result()` 结束 inflight 并唤醒等待者。
+   - 路由（`app/server.py`）：`GET /api/chrome-bridge/status`、`POST /api/chrome-bridge/heartbeat`、`GET /api/chrome-bridge/poll?worker_id=...`、`POST /api/chrome-bridge/result`；**无认证、`Access-Control-Allow-Origin: *`**，只应绑定本机 `127.0.0.1` 使用，不能暴露到公网/局域网。模块不可用时返回 503 `chrome_bridge_unavailable`；返回统一带 CORS 头。
+3. **采集接入**：
+   - `app/importers.py`：X/Twitter、Pixiv 的关注预览/重抓在桥在线时调用 `chrome_bridge.collect(..., mode="preview", limit=6)`；Chrome 已连接但采集失败直接 `ImportFailure("fetch_failed", "Chrome 登录态采集失败：…")`，**同一路径不回退匿名旧接口**；只有 `is_available()` 为假才继续旧公开路径并带 `fallback="chrome_bridge_unavailable"` / note“Chrome 登录态采集通道未连接，使用旧采集方式。”。`fetch_profile()` 的 Chrome 分支只接受 `pixiv`/`twitter`（其它平台仍走各自原有路径）；下载时用 `chrome_bridge.get_cookie(platform)` 注入 Cookie；小红书作品仍不支持自动采集、Gelbooru 无登录关注。
+   - `app/crawler.py`：`_chrome_bridge_ready()` 由心跳可用性决定；`use_chrome_bridge=None`（默认自动）时，**只有** X/Pixiv 在桥在线时走 Chrome 页面来源（`_crawl_chrome_source`，复用爬虫单 worker 与 `crawl_policy` 2.0 秒默认限速；单次上限 X 120 张、Pixiv 96 张并尊重 `max_works`/`limit`），已连接但失败记错误、**不回退匿名 FxTwitter/Pixiv 直连**；通道未连接才保留旧直连并在 note 追加连接提示。显式 `use_chrome_bridge=True/False` 仅供测试/工具强制选择。X 只采静态图；Pixiv 401/403/429/验证码/登录墙停止。
+   - **其他平台 Cookie 接入（task-60，已落盘、待真实登录验收）**：`app/crawler_auth.py` 新增只读 helper：`get_site_cookie()`/`site_cookie_mode()` 优先读取 `chrome_bridge.get_cookie(platform)`（仅 weibo 在无桥 Cookie 时回退旧 `crawler_auth.get_cookie`），`site_url_allowed()` 按精确 host 白名单判断，`site_request_headers()` 只对对应站点 API host 附带 Cookie（绝不附带 CDN 图片域名）。`crawler_sites_art_bili.py` 的 ArtStation 列表（`www.artstation.com`）与 B站 feed/detail（`api.bilibili.com`）已带 Cookie，封面/图片下载仍匿名；B站若仍要求 WBI/buvid 等参数则如实报错、不伪造成功。`crawler_sites_mihuashi_weibo.py`：微博把 Chrome Cookie 仅注入 `m.weibo.cn` host-only 的 Playwright 上下文（失败回退旧匿名访客并明示），API 请求头合并 Chrome 优先的微博 Cookie，图片下载不带 Cookie；米画师在原生 Chrome CDP 里通过 `Network.setCookie` 仅为 `www.mihuashi.com` 注入 host-only Cookie，`--dump-dom` 回退路径仍为匿名并在 note 说明。`crawler_sites_xhs.py` 仅对小红书站点 host 的笔记 HTML 请求附带 Cookie（`xhslink.com` 首跳与图片 CDN 不带），仍不支持小红书主页自动采集。无 Cookie 时上述站点保持原匿名/访客行为，note/错误带“匿名回退（未检测到 Chrome 登录态 Cookie）”；有 Chrome Cookie 但请求失败不会改用匿名重试。**Gelbooru 仍走原 Grabber/公开页路径，尚未接入 Chrome Cookie**。目前仅完成隔离 mock 单测，未做真实已登录站点采集验证，不能写成已验收。
+4. **设置页状态卡**（`qt_app/widgets/chrome_bridge_card.py` + `qt_app/pages/settings_page.py`）：位于“登录 Cookie”与“Chrome 关注采集插件”之间；可见时每 2 秒 `GET /api/chrome-bridge/status`，只显示在线徽标、最近心跳、登录态同步时间、已同步站点、版本及待处理/进行中摘要；失败保留上次成功状态并显示错误；提供“立即检查”“复制 chrome://extensions”和未连接指引；不请求/展示 Cookie。后端 404/未启动时显示可读提示。
+
+### 16.2 关键文件与数据
+
+- 扩展：`extension/manifest.json`（1.2.0；`cookies`、`alarms`、Gelbooru host 权限）、`extension/bridge.js`、`extension/background.js`、`extension/content/browser_collect.js`、`extension/popup_bridge.js`。
+- 后端：`app/chrome_bridge.py`（桥状态/队列/Cookie 存储/任务等待）、`app/server.py`（4 路由 + CORS）、`app/importers.py`（预览/重抓 Chrome 优先与不回退）、`app/crawler.py`（爬虫来源选择与限速复用）、`app/crawler_auth.py`（其他站点 Cookie 只读 helper 与 host 白名单）、`app/crawler_sites_art_bili.py` / `app/crawler_sites_mihuashi_weibo.py` / `app/crawler_sites_xhs.py`（站点 Cookie 接入）；复用既有 `app/crawl_policy.py` 与媒体下载/上传链路，不改变其契约。隔离单测 `tools/test_cookie_sites.py` 覆盖 helper、ArtStation/B站/微博/米画师/小红书 Cookie 与 CDN 不泄漏。
+- 桌面：`qt_app/widgets/chrome_bridge_card.py`、`qt_app/pages/settings_page.py`。
+- 本机数据：`data/chrome_bridge_cookies.json`（0600，8 站点 Cookie 快照）、`data/chrome_bridge_state.json`（心跳元数据）、`data/crawler_auth.json`（pixiv/twitter/weibo 同步项）。均为本机敏感数据，不打包、不外传、文档不引用真实 Cookie 值。
+
+### 16.3 验收边界（截至 2026-12-20 01:20 文档增补）
+
+- owner 隔离/mock 自测：`tools/test_chrome_bridge.py` **8/8 PASS**；`tools/test_qt_chrome_bridge_ui.py` **254 checks PASS / 0 failed**（Fake API）。均不替代独立 QA。
+- 独立 QA（new-features-qa，报告 2026-12-20 01:07:39）：**558 PASS / 0 FAIL** —— A 后端 44/44（QA 亲自执行桥 8/8、链路策略 14/14、抓取保留旧媒体 4/4、Pixiv 多图 18/18）；B 设置页卡片 UI 136/136（fake transport、1440/2560/1020 布局、状态/错误保留/真实轮询）；C 弹窗审计 378/378（内联新建与右侧详情适配）；owner 254 另列，不并入 558。报告 `data/logs/qa_chrome_bridge.md`（16,275 B，01:07:39，sha256 `59d1306d…`）；补充 `data/logs/qa_round32_chrome_ui.md`（16,737 B，01:07:51，sha256 `950ae11a…`）。
+- 真实只读证据与数据边界：QA 00:43 对真实设置页 6 次 GET，卡片 `connected=true`、8 平台、v1.2.0、待处理 0，截图 `app/screenshots/qt/round32-chrome-qa/qa_chrome_bridge_real_settings_1440.png`；QA 观测真实后端 PID 31372、artists=711。QA 只发 GET、无写请求；但 00:32→01:05 真实 `data/` 被外部扩展/后端运行时改变，不能表述为“真实 data hash 未变”。
+- QA 已知问题：无 P0/P1；1 条 P2 待产品确认 —— Chrome 桥 `Access-Control-Allow-Origin: *` 无 Origin/token（任意 localhost 页面理论上可调用 status/poll/heartbeat/result，建议限制 Origin 或加 token）；P3 为超长版本号截断无省略号、错误后缀视觉粘连、状态/Cookie 写盘 `OSError` 静默忽略。均不阻塞本轮验收。
+- Lead 端到端：Playwright + 扩展 bridge 验证了本地心跳与 X 未登录失败路径（fixture 失败信息正确回传）；仍不是真实登录成功采集。
+- **未验证**：真实已登录 Chrome 的 X/Pixiv 成功采集；Pixiv 真实限速/429/登录墙的端到端行为（Pixiv 已提示过度访问，须低频）；其他平台 Chrome Cookie 直连真实效果（task-60 已接入但仅有隔离 mock 单测，尚未真实登录验收）；真实 Chrome 重新加载 1.2.0 的完整流程；QA 报告列出的 D 类真实登录采集端到端、真实队列端到端、真实 Eagle 写入、真实 2.0 秒限速节奏、Windows 0600 ACL 语义。Round 31 QA **586/0 不包含 Chrome 桥**；Chrome 桥独立 QA 为 **558 PASS / 0 FAIL**，两组数字分列，不能合并或互相替换。
+- **其他平台 Cookie 接入（task-60，已实现、待真实验收）**：cate-backend 于 2026-12-20 01:20 落盘 `app/crawler_auth.py` 只读 helper 与 ArtStation/B站/微博/米画师/小红书站点 Cookie 接入；owner 隔离 mock 单测 `tools/test_cookie_sites.py` **13/13 PASS**（不联网、不启动真实浏览器、不读写真实 data）。尚无真实已登录 Chrome 的其他平台抓取验证；旧独立 QA **558 PASS** 早于本改动，不包含其他平台 Cookie 接入，不得将其计为已验证。Gelbooru 仍未接入（无对应站点模块 Cookie 消费），如需该平台登录态需另行补接与验收。
+- docs-qa 本次仅做文档增补与只读核对；未写真实 `data/`/Eagle、未重启真实服务、未使用真实 Cookie。
+
+---
+
+## 17. 2026-12-20 凌晨增补：Chrome 实测、本地缓存、Eagle 幂等与增量更新
+
+> 记录时间：2026-12-20 04:35。详细用户说明与验收数字见 `README.md` §14；§16.3 的「未验证真实已登录 X/Pixiv」为 01:20 时点边界，之后已由 Lead 实测覆盖。
+
+### 17.1 增量更新（`app/crawler.py` + `app/server.py` + `extension/content/browser_collect.js`）
+
+- `crawl_artist(..., incremental=False)`：读取旧 `data/crawler/works/<artist_id>.json`；有旧作品时以 `_incremental_cutoff`（旧作 `created_at` 最大值，UTC）为截止日；`_filter_incremental_new` 仅保留日期晚于截止日的新作品（等于截止日仅当作品身份是新出现的），旧作品清单、`eagle_item_id` 与已归档媒体原样保留并合并；只对新增作品下载和 Eagle 上传。X 缺日期时由 tweet id snowflake 推导 UTC；`since` 传入 Pixiv Chrome 任务做预过滤，后端统一再过滤。返回 `incremental / new_count / previous_count / total_count`，各来源含 `new_count / previous / total`。
+- 调度：`Scheduler.tick_once` 在自动同步到点且 `sync_all` 完成后，设置 `_auto_crawl_pending` 并在同步退出后调用 `_start_auto_crawl`：按设置 `sources` 过滤已配置 `crawler_targets` 的画师，以 `incremental=True, sync_eagle=..., trigger="schedule"` 启动；爬虫忙、同步失败、脚本缺失等分支见 `tools/test_scheduler_auto_crawl.py`（29 项）。“重抓信息”仍是资料刷新，不进入作品增量。
+
+### 17.2 本地缓存与 Eagle 自动补入库（`app/crawler.py`、`app/server.py`、`app/eagle_media.py`、`tools/eagle_sync.py`）
+
+- 下载保留在 `data/images/crawler/<artist_id>/`；Eagle 失败时 works 保存本地相对路径（`storage: "local"`、`eagle_pending: true`、`eagle_error`），不再丢弃；`CrawlerManager` 在 `tick_once` 周期约每 5 分钟对 pending 画师重试 `_retry_one_eagle`，成功后改写 Eagle URL 并清理 pending；手动入口 `POST /api/crawler/retry-eagle`（`force`/`artist_id`）。
+- `upload_crawler_works`/`add_local_work_to_eagle` 幂等与自愈：同 ID 健康则复用；DB live 但 metadata 滞后（`isDeleted=true`）用 `item/update` 修复后复用；回收站先恢复；全库按作品 URL（`/api/item/list?url=`）复用 Eagle 原生旧条目并更新 folder；仅确认回收站/不存在时才清 `.info`；`.info` 媒体确认落盘才成功；失败回滚本轮新增；`data/eagle_crawler_protect.json` 保护抓取中条目。`eagle_sync` 读取保护名单，跳过回收。
+- 取消：`ChromeBridgeCancelled` / `CrawlCancelled` / `CrawlerManager.cancel` + `POST /api/crawler/cancel`；下载循环与 Eagle 等待检查事件。
+
+### 17.3 本轮边界
+
+- 已真实验证：Chrome 登录态 X 预览 6 图、DMFSXQ 13 件、BORI 19 件；Eagle 超时→本地缓存→自动补入库（BORI 19/19）；X 增量 0 下载、Pixiv 增量 0 下载；取消接口。自动测试：`test_browser_collect_fixture` 18/18（276 断言）、`test_chrome_bridge` 8/8、`test_eagle_media` 7/7、`test_scheduler_auto_crawl` 29/0、`test_qt_detail_ui_fixes` 556/0、`test_qt_chrome_bridge_ui` 254/0、`test_cookie_sites` 13/13、`test_crawl_policy_links` 14/14、`test_eagle_link` 19/19、`test_eagle_tree_sync` 15/15、`test_crawler_login` 833/0。
+- 未验收：其他平台真实登录 Cookie E2E；X 多图/视频；Pixiv 长时/多页；Eagle 卡顿压力测试；旧独立 QA 558/0、586/0 与 task-60 956/0 均早于本节改动；Git 远端尚未 push。CORS `*` P2 未改。

@@ -1342,3 +1342,33 @@ main {
     border-color: currentColor;
   }
 }
+
+
+/* task-56：Chrome 登录态采集桥状态卡 */
+.bridge-card {
+  padding: 10px 14px;
+  margin-bottom: 10px;
+}
+.bridge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bridge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted-dim);
+  flex: 0 0 auto;
+}
+.bridge-dot.is-on { background: var(--ok); box-shadow: 0 0 0 3px rgba(88, 201, 138, 0.16); }
+.bridge-dot.is-warn { background: var(--warn); }
+.bridge-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bridge-copy strong { font-size: 12px; font-weight: 600; color: var(--text); }
+.bridge-copy span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

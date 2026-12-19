@@ -137,9 +137,12 @@ def api_info(platform, owner):
 def test_manifest_static():
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
     require(manifest.get("manifest_version") == 3, "manifest_version 必须是 3")
-    require(manifest.get("name") and manifest.get("version") == "1.0.0", "name/version 缺失")
+    require(manifest.get("name") and str(manifest.get("version", "")).startswith("1."), "name/version 缺失")
     required_perms = {"activeTab", "scripting", "storage", "tabs"}
-    require(set(manifest.get("permissions", [])) == required_perms,
+    # task-56：Chrome 登录态采集桥新增 cookies/alarms 权限，旧权限仍必须保留。
+    allowed_perms = required_perms | {"cookies", "alarms"}
+    actual_perms = set(manifest.get("permissions", []))
+    require(required_perms.issubset(actual_perms) and actual_perms.issubset(allowed_perms),
             f"permissions 不符：{manifest.get('permissions')}")
     hosts = manifest.get("host_permissions", [])
     for h in [
@@ -180,7 +183,7 @@ def test_manifest_static():
         attrs, body = m.group(1), m.group(2).strip()
         src = re.search(r'src\s*=\s*["\']([^"\']+)', attrs)
         if src:
-            require(src.group(1) in ("shared/sites.js", "popup.js"), f"popup 脚本未知：{src.group(1)}")
+            require(src.group(1) in ("shared/sites.js", "popup.js", "popup_bridge.js"), f"popup 脚本未知：{src.group(1)}")
             require((EXT / src.group(1)).is_file(), f"popup 引用脚本缺失：{src.group(1)}")
         else:
             require(not body, "popup.html 不应含内联可执行脚本（仅 JSON 数据块除外）")
@@ -196,9 +199,11 @@ def test_manifest_static():
                 "pixiv.net", "x.com", "twitter.com", "api.bilibili.com", "space.bilibili.com",
                 "xiaohongshu.com", "weibo.com", "weibo.cn", "artstation.com", "mihuashi.com")),
                 f"{p.name} 含未知远程 URL：{remote}")
+    allowed_imports = {"shared/sites.js", "bridge.js"}
     for m in re.finditer(r"importScripts\(([^)]*)\)", (EXT / "background.js").read_text(encoding="utf-8")):
-        require(re.findall(r"['\"]([^'\"]+)['\"]", m.group(1)) == ["shared/sites.js"],
-                "background 只应 importScripts('shared/sites.js')")
+        names = re.findall(r"['\"]([^'\"]+)['\"]", m.group(1))
+        require(bool(names) and all(name in allowed_imports for name in names),
+                "background 只应 importScripts 本地 shared/sites.js 与 bridge.js")
     for p in js_files:
         require(p.stat().st_size > 500, f"{p.name} 异常小")
 

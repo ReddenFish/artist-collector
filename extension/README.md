@@ -1,26 +1,40 @@
-# 画师收集器 · 关注采集扩展（Chrome / Edge，Manifest V3）
+# 画师收集器 · 关注采集扩展（Chrome / Edge，Manifest V3，v1.2.0）
 
-把你在七个平台的**关注列表**采集为统一的画师条目，并同步到本机的「画师收集器」软件。扩展只负责采集与发送：不保存账号密码、不读取 cookies、不直接写任何数据文件；同步落盘由本地软件完成。
+把你在七个平台的**关注列表**采集为统一的画师条目，并同步到本机的「画师收集器」软件。扩展只负责采集与发送：不保存账号密码、不直接写任何数据文件；同步落盘由本地软件完成。
+
+**v1.2.0 新增 Chrome 登录态采集桥**：后台常驻为本地软件领取 X / Pixiv 作品采集任务，在已登录的 Chrome 内打开不可见的临时标签页、边滚边采集作品图片并回传；同时把本机 Chrome 中相关站点的登录 Cookie 同步给本机软件，用于其在受保护站点直连。Cookie **只在本机 Chrome 扩展与 `127.0.0.1` / `localhost` 软件之间传输**，不写扩展日志、不存入 `chrome.storage`、不发送到第三方。详见下文“Chrome 登录态采集桥（v1.2.0）”。
+
+> **2026-12-20 01:30 实测补充**：v1.2.0 采集桥已在真实 Chrome（已登录 X / Pixiv）上跑通——X 关注预览 6 图、`@DMFSXQ` 完整 13 件、`@boridongja` 19 件；Pixiv 增量 154 件 / 0 下载（约 7 秒）。本轮针对真实页面补强了 X `/media` 网格选择器、Pixiv `since` 日期预过滤与增量跳过、请求硬超时（单次 50s / 总 250s）、`sign` 等新字段；并加入 `tools/test_browser_collect_fixture.py`（**18/18，276 断言**）。X 仅取网格里的**静态图片**，视频/GIF 跳过，多图推文目前只取首图；其他平台仍由本地软件用 Chrome 同步的 Cookie 直连（小红书不自动抓作品，Gelbooru 仍未接入）。采集失败会返回明确中文原因，不会静默改走匿名接口。
 
 ## 1. 安装（Chrome / Edge 开发者模式）
 
-1. 先启动本机的「画师收集器」软件（默认地址 `http://127.0.0.1:8788`，其 `/#/following` 是关注列表页）。
+1. 先启动本机的「画师收集器」软件（默认地址 `http://127.0.0.1:8788`，其 `/#/following` 是关注列表页）。使用 v1.2.0 采集桥时，软件必须也已更新到带 `/api/chrome-bridge/*` 路由的版本；旧版软件不会响应桥心跳，弹窗会显示“未连接”。
 2. 在 Chrome 地址栏打开 `chrome://extensions`（Edge 为 `edge://extensions`），启用右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择本目录：`G:\画师收集器\extension`（文件夹里应直接看到 `manifest.json`）。
 4. 将「画师收集器 · 关注采集」固定到工具栏，点击图标打开弹窗。
 5. 首次使用可在弹窗底部「本地服务地址」确认地址，点「保存并测试连接」；状态应显示「服务已连接」。默认 `http://127.0.0.1:8788`，只允许本机回环地址（`127.0.0.1` / `localhost`，含自定义端口），不会向外部主机发送关注数据。
 
-> 也可以把 `dist/画师收集器-关注采集插件.zip`（或同字节 ASCII 副本 `dist/artist-collector-extension-1.0.0.zip`）解压到一个固定文件夹，再用「加载已解压的扩展程序」选择解压后的文件夹。zip 顶层即 `manifest.json` 与运行文件，没有外层 `extension/` 目录；Chrome 不能直接加载 zip，不必也无法用商店安装。
+> 也可以把 `dist/画师收集器-关注采集插件.zip`（或同字节 ASCII 副本 `dist/artist-collector-extension-1.2.0.zip`）解压到一个固定文件夹，再用「加载已解压的扩展程序」选择解压后的文件夹。zip 顶层即 `manifest.json` 与运行文件，没有外层 `extension/` 目录；Chrome 不能直接加载 zip，不必也无法用商店安装。`dist/` 中旧的 1.0.0 zip 已移除，请勿再加载旧包。
 >
-> 重新加载扩展后，已打开的旧标签页需要刷新一次，扩展才能重新注入采集脚本。升级/改动扩展后，在 `chrome://extensions` 点该扩展的刷新按钮，再刷新关注列表页。
+> 升级/改动扩展后，在 `chrome://extensions` 点该扩展的刷新按钮。手动关注列表采集所用的旧标签页需要刷新一次，扩展才能重新注入采集脚本；采集桥会在重载后重新注册后台 service worker 并自动开始心跳/轮询，建议同时刷新已打开的关注页并重开一次弹窗。若本地软件也在升级后重启，先启动软件再打开弹窗点“检测”。
+
+### 从 1.0.x / 1.1.x 升级到 1.2.0
+
+1. 用新版本覆盖 `G:\\画师收集器\\extension`（或加载新 zip 解压出的目录），在 `chrome://extensions` 点本扩展的刷新按钮；若同时存在旧版解压目录，先移除旧条目，避免两个扩展同时轮询。
+2. 重启本地服务到带 Chrome 登录态采集桥的新版本（旧进程没有 `/api/chrome-bridge/heartbeat|poll|result|status`）。重启后打开扩展弹窗，确认“Chrome 登录态采集桥 · 已连接”，并核对已同步 Cookie 的平台列表。
+3. 在 Chrome 里确认已登录 `x.com`（用于 X `/media`）和 `pixiv.net`（用于 Pixiv 作品）。**真实站点抓取前需刷新一次 `x.com` / `www.pixiv.net` 页面**，让浏览器带上新会话；扩展后台会自动创建并关闭临时采集标签页，不需要用户手动打开作品页。
+4. 真实 X 旧问题的验证：`chrome://extensions` 刷新扩展 → 刷新 `https://x.com/<handle>/following` → 弹窗确认“Twitter/X · 关注列表” → 依次点“获取本页”“获取全部”。本地软件的 X 作品拉取则走采集桥（`/media` 网格），详见下文。
 
 ### 权限与隐私
 
 - `activeTab`、`tabs`：识别当前标签页的 URL，确认是哪个平台的哪一页，并把采集请求发到该页。
-- `scripting`：点击采集时按需向当前标签页注入 `shared/sites.js` 与 `content/collector.js`；不声明静态 `content_scripts`，不常驻读取网页。
+- `tabs` 另用于采集桥创建不可见的临时标签页，并在成功/失败/超时后按 `tabId` 关闭该临时标签页（不会向用户当前标签页注入脚本）。
+- `scripting`：关注列表采集时按需向当前标签页注入 `shared/sites.js` 与 `content/collector.js`；作品采集桥按需向自己创建的临时标签页注入 `content/browser_collect.js`。不声明静态 `content_scripts`，不常驻读取网页。
 - `storage`：保存本地服务地址、当前运行状态 `activeRun` 和上次结果 `lastRun`，弹窗关闭/重开后仍可恢复。
-- `host_permissions`：仅为七个平台域名、`127.0.0.1` 与 `localhost`。API 平台在页面上下文中带登录态读取公开的「正在关注」数据；DOM 平台只解析当前页面。
-- 无远程脚本、无第三方统计、无 eval；弹窗和样式全部本地打包。
+- `cookies`：v1.2.0 采集桥读取 `pixiv.net`、`x.com` / `twitter.com`、`bilibili.com`、`weibo.com` / `weibo.cn`、`xiaohongshu.com`、`artstation.com`、`mihuashi.com`、`gelbooru.com` 的 Cookie，只随心跳发往用户设置的本机软件地址；不打印、不写入扩展存储；弹窗只显示平台名，不显示 Cookie 值。本地软件负责缓存这些 Cookie 供其抓取使用，请勿把本机服务暴露到公网。
+- `alarms`：每 30 秒唤醒扩展 service worker 维持采集桥心跳/轮询，降低 MV3 后台被挂起导致的漏任务。
+- `host_permissions`：仅为上述站点域名、`127.0.0.1` 与 `localhost`。API 关注页在页面上下文中带登录态读取「正在关注」数据；DOM 关注页只解析当前页面；采集桥只在自身创建的临时标签页中运行。
+- 无远程脚本、无第三方统计、无 eval；弹窗、内容脚本和样式全部本地打包。仅使用本机回环 HTTP，不向外部主机发送采集结果或 Cookie。
 
 ## 2. 使用流程
 
@@ -112,12 +126,20 @@ python -X utf8 tools/pack_extension.py
 
 # 只校验已有 dist zip，不重新打包
 python -X utf8 tools/pack_extension.py --check
+
+# 4) 作品采集脚本与真实页面 DOM 夹具 / 桥任务契约（不联网、不写真实 data）
+python -X utf8 tools/test_browser_collect_fixture.py
+python -X utf8 tools/test_chrome_bridge.py
+
+# 5) 其他平台 Chrome Cookie 直连（mock）
+python -X utf8 tools/test_cookie_sites.py
 ```
 
 - 测试完全离线：Pixiv/Bilibili 用 Playwright route mock（`fetch` 同源/跨源拦截），DOM 用本地静态 fixture 页面注入 `shared/sites.js` + `content/collector.js`（Chromium 实际执行），真实加载冒烟用临时本机 HTTP stub 接收扩展的 `/api/health`、`/api/following/collect` 和 `/#/following` 页面；不访问真实平台、不写真实 `data/`、不向真实 8788 或隔离 8795 发起采集/写入（真实服务状态由主控另行只读核验）。详见 `extension/TEST_REPORT.md`。
 - 浏览器可执行文件查找顺序可用环境变量 `AC_CHROME` 覆盖；冒烟需桌面会话（`headless=False` 才能加载 MV3 扩展）；若不可用，可用 `--only static` 或 `--no-smoke`，结果以最近一次真实加载记录为准。
 - `node --check` 只在 PATH 有 node 时运行；无 node 时脚本会提示并用 Chromium 的 JS parser 校验四个脚本语法。
-- 本轮实测记录（2026-12-19）：**25 通过 / 0 失败 / 0 跳过**（2 项 manifest/静态契约 + 23 项 Chromium fixture/加载测试；含 3 项 X 2026 新 DOM/虚拟列表/错误分类测试与真实扩展加载冒烟），zip 结构/SHA-256 校验通过。最新结果、扩展 ID、随机端口与复现输出见 `extension/TEST_REPORT.md`。
+- 关注列表适配器实测记录（2026-12-19）：**25 通过 / 0 失败 / 0 跳过**（2 项 manifest/静态契约 + 23 项 Chromium fixture/加载测试；含 3 项 X 2026 新 DOM/虚拟列表/错误分类测试与真实扩展加载冒烟），zip 结构/SHA-256 校验通过。最新结果、扩展 ID、随机端口与复现输出见 `extension/TEST_REPORT.md`。
+- 作品采集桥记录（2026-12-20）：`tools/test_browser_collect_fixture.py` **18/18，276 断言**（真实 X `/media` 无 `primaryColumn`/`tweetPhoto` 的 DOM 样本、Pixiv 详情/分页/`since` 预过滤/429 停止、多图与去重、超时回传、小红书拒绝、通用封面兜底）；`tools/test_chrome_bridge.py` **8/8**。真实 Chrome 实测：X 关注预览 6 图、`@DMFSXQ` 13 件、`@boridongja` 19 件；Pixiv 增量 0 下载；真实抓取时 Chrome 需保持打开并已登录。
 
 ### 目录结构
 
@@ -125,11 +147,15 @@ python -X utf8 tools/pack_extension.py --check
 extension/
   manifest.json          MV3 清单（action popup + background service worker）
   background.js          点击/运行时消息、注入、发消息驱动采集、POST、存储 lastRun/activeRun、健康检查
+  bridge.js              Chrome 登录态采集桥：Cookie 同步、心跳/轮询、临时标签页、任务执行与结果回传
+  popup_bridge.js        弹窗中的桥状态/授权/重连控件
   popup.html / .css / .js 深色中文弹窗：站点识别、连接、设置、进度、结果、打开软件
   shared/sites.js        七平台 URL 识别、can_collect、owner、地址规范化/校验、构造关注页 URL
   content/collector.js   DOM/API 适配器；返回统一六字段；带进度、分页、去重、partial/note
+  content/browser_collect.js X / Pixiv 页面采集脚本（仅响应 AC_BROWSER_JOB；不读取 Cookie 值）
   icons/                 icon16/32/48/128 + 生成脚本产出的额外尺寸与预览
 tools/test_extension_adapters.py  自动测试与 TEST_REPORT 生成
+tools/test_browser_collect_fixture.py  作品采集脚本夹具/契约测试（18/18，276 断言）
 tools/make_extension_icons.py     Pillow 生成图标
 tools/pack_extension.py           zip 打包 + 结构/SHA-256 校验
 dist/画师收集器-关注采集插件.zip             可交付压缩包（规范名；顶层 manifest.json）

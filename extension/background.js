@@ -27,6 +27,9 @@ let persistChain = Promise.resolve();
 
 const initPromise = initialize();
 
+// task-56：Chrome 登录态采集桥（Cookie 同步 + 后台轮询采集任务）。
+importScripts('bridge.js');
+
 /* ------------------------------ 基础工具 ------------------------------ */
 
 function nowIso() {

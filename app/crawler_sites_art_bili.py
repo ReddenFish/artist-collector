@@ -9,14 +9,15 @@
     crawl_bilibili(client, targets, artist_id, media_dir, safe_mode=True,
                    limit=10, reporter=None)
 
-两者均返回 ``(works, errors, note, partial)``。客户端不读取任何 Chrome
-cookie/登录态，也不使用账号凭据；网络请求只使用公开匿名接口。
+两者均返回 ``(works, errors, note, partial)``。task-60 起，若本机 Chrome 桥同步了
+ArtStation/Bilibili 登录 Cookie，仅对对应站点 API host 附带 Cookie（图片 CDN
+下载保持匿名）；未同步时保持旧匿名公开接口。不使用账号密码、不伪造签名。
 
 数据来源（2026-12 实测）：
-* ArtStation：``GET /users/<username>/projects.json`` 可匿名取得项目列表与
+* ArtStation：``GET /users/<username>/projects.json`` 可取得项目列表与
   封面缩略图；项目详情/原图被 Cloudflare challenge 拦截，当前不抓取。
-* Bilibili：``GET /x/polymer/web-dynamic/v1/opus/feed/space`` 匿名列出图文
-  （opus）动态，``/x/polymer/web-dynamic/v1/detail`` 匿名取得多图详情。
+* Bilibili：``GET /x/polymer/web-dynamic/v1/opus/feed/space`` 列出图文
+  （opus）动态，``/x/polymer/web-dynamic/v1/detail`` 取得多图详情。
   不抓取视频、转发或受限动态；不调用需要 buvid3/WBI 的旧版动态接口。
 """
 
@@ -39,6 +40,11 @@ try:  # task-55：全站最小请求间隔
 except ImportError:  # pragma: no cover - 包方式导入
     from app import crawl_policy as _crawl_policy
 
+try:  # task-60：Chrome 登录态 Cookie 只读 helper
+    import crawler_auth as _crawler_auth
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawler_auth as _crawler_auth
+
 __all__ = ["crawl_artstation", "crawl_bilibili"]
 
 
@@ -60,7 +66,7 @@ _ARTSTATION_BASE = "https://www.artstation.com"
 _ARTSTATION_PER_PAGE = 24
 _ARTSTATION_MAX_PAGES = 30
 _ARTSTATION_NOTE_BASE = (
-    "ArtStation：匿名仅可获取项目列表和封面缩略图（清晰度有限），"
+    "ArtStation：仅可获取项目列表和封面缩略图（清晰度有限），"
     "全图/完整标签需登录或通过 Cloudflare 验证，当前未抓取。"
 )
 _ARTSTATION_HEADERS = {
@@ -81,7 +87,7 @@ _BILI_DETAIL_URL = "https://api.bilibili.com/x/polymer/web-dynamic/v1/detail"
 _BILI_DETAIL_FEATURES = "itemOpusStyle,opusBigCover"
 _BILI_MAX_PAGES = 5
 _BILI_DETAIL_INTERVAL = 0.25  # 逐条详情请求之间稍作停顿，降低触发匿名风控的概率
-_BILI_NOTE_BASE = "Bilibili：仅匿名抓取图文/opus 动态，不含视频、转发或受限动态。"
+_BILI_NOTE_BASE = "Bilibili：抓取图文/opus 动态，不含视频、转发或受限动态。"
 _BILI_IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
 
 
@@ -732,7 +738,7 @@ def _artstation_status_error(username: str, page: int, status: int, content_type
 
 
 def crawl_artstation(client, targets, artist_id, media_dir, safe_mode=True, limit=10, reporter=None):
-    """匿名抓取 ArtStation 项目列表封面缩略图，每个 project 返回一个 work。"""
+    """抓取 ArtStation 项目列表封面缩略图，每个 project 返回一个 work。"""
     _ = client  # 按统一接口接收，模块内部自行请求
     aid = _validate_artist_id(artist_id)
     max_works = _normalize_limit(limit)
@@ -740,7 +746,15 @@ def crawl_artstation(client, targets, artist_id, media_dir, safe_mode=True, limi
     media_root = Path(media_dir)
 
     usernames, errors = _parse_artstation_targets(targets)
+    art_cookie, _art_source, art_auth_label = _crawler_auth.site_cookie_mode("artstation")
     note_parts = [_ARTSTATION_NOTE_BASE]
+    if art_cookie:
+        note_parts.append(
+            "ArtStation：已使用 %s（仅发送到 www.artstation.com API；封面 CDN 下载保持匿名）。"
+            % art_auth_label
+        )
+    else:
+        note_parts.append("ArtStation：%s；保持匿名公开接口。" % art_auth_label)
     partial_flag = False
     cap_hit = False
     skipped_adult = 0
@@ -759,21 +773,28 @@ def crawl_artstation(client, targets, artist_id, media_dir, safe_mode=True, limi
         _emit(reporter, "collect", 0, max_works, "ArtStation：读取用户 %s 的项目列表…" % username)
         while page <= _ARTSTATION_MAX_PAGES and len(candidates) < max_works:
             url = _artstation_page_url(username, page)
-            payload, status, transport_error, content_type = _get_json(url, _ARTSTATION_HEADERS)
+            list_headers = _crawler_auth.site_request_headers(
+                "artstation", url, _ARTSTATION_HEADERS
+            )
+            payload, status, transport_error, content_type = _get_json(url, list_headers)
             if transport_error:
                 errors.append(
-                    "ArtStation 用户 %s 第 %d 页列表网络错误：%s" % (username, page, transport_error)
+                    "ArtStation 用户 %s 第 %d 页列表网络错误：%s（当前请求：%s）"
+                    % (username, page, transport_error, art_auth_label)
                 )
                 partial_flag = True
                 break
             if status != 200:
-                errors.append(_artstation_status_error(username, page, status, content_type))
+                errors.append(
+                    _artstation_status_error(username, page, status, content_type)
+                    + "（当前请求：%s）" % art_auth_label
+                )
                 partial_flag = True
                 break
             if not isinstance(payload, Mapping):
                 errors.append(
-                    "ArtStation 用户 %s 第 %d 页列表返回非 JSON 数据（可能触发 Cloudflare 验证）"
-                    % (username, page)
+                    "ArtStation 用户 %s 第 %d 页列表返回非 JSON 数据（可能触发 Cloudflare 验证；当前请求：%s）"
+                    % (username, page, art_auth_label)
                 )
                 partial_flag = True
                 break
@@ -1109,7 +1130,7 @@ def _bilibili_api_error(scope: str, code: Any, message: str, status: int = 200) 
     if risky:
         detail = "code=-412" + ("，%s" % msg if msg else "")
         return (
-            "%s触发匿名风控（%s）；已停止抓取，请稍后再试。" % (scope, detail),
+            "%s触发接口风控（%s）；已停止抓取，请稍后再试。" % (scope, detail),
             True,
         )
     detail = "code=%s%s" % (code_text, "，%s" % msg if msg else "")
@@ -1119,7 +1140,7 @@ def _bilibili_api_error(scope: str, code: Any, message: str, status: int = 200) 
 
 
 def crawl_bilibili(client, targets, artist_id, media_dir, safe_mode=True, limit=10, reporter=None):
-    """匿名抓取 Bilibili 图文/opus 动态；每张图一个 work，最多 limit 张。"""
+    """抓取 Bilibili 图文/opus 动态；每张图一个 work，最多 limit 张（Cookie 可选）。"""
     _ = client
     aid = _validate_artist_id(artist_id)
     max_works = _normalize_limit(limit)
@@ -1127,7 +1148,16 @@ def crawl_bilibili(client, targets, artist_id, media_dir, safe_mode=True, limit=
     media_root = Path(media_dir)
 
     uids, errors = _parse_bilibili_targets(targets)
+    bili_cookie, _bili_source, bili_auth_label = _crawler_auth.site_cookie_mode("bilibili")
     note_parts = [_BILI_NOTE_BASE]
+    if bili_cookie:
+        note_parts.append(
+            "Bilibili：已使用 %s（仅发送到 api.bilibili.com；图片 CDN 下载保持匿名；"
+            "若 Cookie 仍不足，接口可能要求 WBI/buvid 等额外参数，保持真实结果不伪造成功）。"
+            % bili_auth_label
+        )
+    else:
+        note_parts.append("Bilibili：%s；保持匿名公开接口。" % bili_auth_label)
     partial_flag = False
     cap_hit = False
     api_code_stop = ""
@@ -1154,7 +1184,10 @@ def crawl_bilibili(client, targets, artist_id, media_dir, safe_mode=True, limit=
             feed_url = _bilibili_feed_url(uid, page, offset)
             feed_referer = "https://space.bilibili.com/%s/dynamic" % uid
             payload, status, transport_error, _content_type = _get_json(
-                feed_url, _bilibili_api_headers(feed_referer)
+                feed_url,
+                _crawler_auth.site_request_headers(
+                    "bilibili", feed_url, _bilibili_api_headers(feed_referer)
+                ),
             )
             if transport_error:
                 errors.append(
@@ -1236,7 +1269,10 @@ def crawl_bilibili(client, targets, artist_id, media_dir, safe_mode=True, limit=
                 detail_referer = "https://www.bilibili.com/opus/%s" % opus_id
                 _emit(reporter, "collect", len(candidates), max_works, "Bilibili：读取图文 %s 的详情…" % opus_id)
                 detail_payload, detail_status, detail_transport, _ = _get_json(
-                    detail_url, _bilibili_api_headers(detail_referer)
+                    detail_url,
+                    _crawler_auth.site_request_headers(
+                        "bilibili", detail_url, _bilibili_api_headers(detail_referer)
+                    ),
                 )
                 last_detail_at = time.monotonic()
                 detail_scope = "Bilibili 图文 %s 详情" % opus_id
@@ -1359,9 +1395,15 @@ def crawl_bilibili(client, targets, artist_id, media_dir, safe_mode=True, limit=
         )
     if api_code_stop:
         if api_code_stop == "code=-412":
-            note_parts.append("匿名接口返回风控（code=-412），已提前停止；请稍后再试。")
+            note_parts.append(
+                "接口返回风控（code=-412），已提前停止；请稍后再试（当前请求：%s）。"
+                % bili_auth_label
+            )
         else:
-            note_parts.append("匿名接口返回错误（%s），已提前停止。" % api_code_stop)
+            note_parts.append(
+                "接口返回错误（%s），已提前停止（当前请求：%s）。"
+                % (api_code_stop, bili_auth_label)
+            )
     if skipped_restricted:
         note_parts.append("安全模式已跳过仅粉丝/付费/审核中等受限图文 %d 条。" % skipped_restricted)
     if skipped_no_pics:

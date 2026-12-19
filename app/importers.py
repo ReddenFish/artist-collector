@@ -33,6 +33,16 @@ try:  # task-55：全站最小请求间隔
 except ImportError:  # pragma: no cover - 包方式导入
     from app import crawl_policy as _crawl_policy
 
+try:  # task-57：Chrome 登录态采集桥（未连接时回退旧直连）
+    import chrome_bridge as _chrome_bridge
+except ImportError:  # pragma: no cover - 包方式导入
+    try:
+        from app import chrome_bridge as _chrome_bridge
+    except Exception:
+        _chrome_bridge = None
+except Exception:  # pragma: no cover
+    _chrome_bridge = None
+
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
@@ -1679,10 +1689,355 @@ def _fetch_xhs(target, media_dir, timeout=(10, 25)):
     raise ImportFailure("rate_limited", "小红书暂时限制了匿名访问，请稍等 1–2 分钟再试。", status=429)
 
 
+def _chrome_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _chrome_work_tags(work):
+    raw = work.get("tags") if isinstance(work, dict) else None
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    tags = []
+    for entry in raw:
+        tag = _clean_tag(entry)
+        if tag and tag not in tags:
+            tags.append(tag)
+    return tags[:24]
+
+
+def _chrome_work_is_sensitive(work):
+    """safe_mode=True 时统一过滤 R18/敏感评级与敏感标题/标签。"""
+    title = str(work.get("title") or "")
+    tags = _chrome_work_tags(work)
+    if _is_sensitive(" ".join([title] + tags)):
+        return True
+    rating = str(work.get("rating") or "").strip().casefold()
+    if rating in ("sensitive", "explicit", "r18", "r-18", "restricted", "nsfw", "adult"):
+        return True
+    if work.get("possibly_sensitive") or work.get("is_sensitive"):
+        return True
+    try:
+        x_restrict = int(work.get("xRestrict") or 0)
+    except (TypeError, ValueError):
+        x_restrict = 0
+    return x_restrict != 0
+
+
+def _fetch_chrome_profile(target, media_dir, timeout=(10, 25), safe_mode=None):
+    """Chrome 登录态通道预览：collect(preview, 6) → 下载头像与作品图到兼容目录。
+
+    Chrome 已连接时本函数失败会直接抛 ImportFailure，由调用方保留旧图；
+    不在这里回退匿名旧直连。
+    """
+    _need_requests()
+    if _chrome_bridge is None:
+        raise ImportFailure("fetch_failed", "Chrome 登录态采集桥模块不可用。", status=422)
+    platform = str(target.get("platform") or "").strip().lower()
+    key = str(target.get("key") or "").strip()
+    aid = str(target.get("artist_id") or target.get("id") or "").strip()
+    if not aid:
+        raise ImportFailure("fetch_failed", "缺少画师 ID，无法保存 Chrome 采集预览。", status=422)
+    if platform not in ("pixiv", "twitter") or not key:
+        raise ImportFailure("unsupported_url", "Chrome 预览仅支持 Pixiv 与 X/Twitter 主页。", status=422)
+    safe = _resolve_safe_mode(safe_mode)
+    profile_url = str(target.get("profile_url") or "").strip()
+    if platform == "pixiv":
+        handle = ""
+        uid = key
+        bridge_target = {"platform": "pixiv", "id": uid, "profile_url": profile_url or ("https://www.pixiv.net/users/%s" % uid)}
+        dest_dir = Path(media_dir) / "imported" / aid
+        label = "Pixiv"
+        referer = "https://www.pixiv.net/"
+    else:
+        handle = key.lstrip("@").strip()
+        bridge_target = {"platform": "twitter", "id": handle, "profile_url": profile_url or ("https://x.com/%s" % handle)}
+        dest_dir = Path(media_dir) / "twitter" / handle.lower()
+        label = "Twitter/X"
+        referer = "https://x.com/"
+    if not bridge_target["profile_url"]:
+        bridge_target["profile_url"] = "https://www.pixiv.net/users/%s" % key if platform == "pixiv" else "https://x.com/%s" % handle
+    snapshot = _snapshot_media_dir(dest_dir)
+    session = None
+    try:
+        try:
+            data = _chrome_bridge.collect(platform, bridge_target, mode="preview", limit=6)
+        except Exception as exc:
+            # 不在 Chrome 已连接但失败时回退旧匿名接口。
+            raise ImportFailure(
+                "fetch_failed",
+                "Chrome 登录态采集失败：%s" % str(exc)[:240],
+                status=422,
+            )
+        if not isinstance(data, dict):
+            raise ImportFailure("fetch_failed", "Chrome 登录态采集返回的数据格式无效。", status=422)
+        data_platform = str(data.get("platform") or platform).strip().lower()
+        if data_platform != platform:
+            raise ImportFailure("fetch_failed", "Chrome 登录态采集返回的平台不匹配（%s）。" % data_platform, status=422)
+        user = data.get("user") if isinstance(data.get("user"), dict) else {}
+        raw_works = data.get("works") if isinstance(data.get("works"), list) else []
+        bridge_errors = data.get("errors") if isinstance(data.get("errors"), list) else []
+        bridge_note = str(data.get("note") or "").strip()
+        partial = bool(data.get("partial"))
+        if not user and not raw_works:
+            detail = "；".join(str(e) for e in bridge_errors[:2] if str(e).strip()) or bridge_note or "扩展未返回主页数据"
+            raise ImportFailure("fetch_failed", "Chrome 登录态采集失败：%s" % detail[:240], status=422)
+        session = requests.Session()
+        proxies = _proxy_map()
+        if proxies:
+            session.proxies.update(proxies)
+        cookie = _chrome_bridge.get_cookie(platform)
+        dl_headers = {"Cookie": cookie} if cookie else None
+        dl_timeout = timeout if isinstance(timeout, tuple) and len(timeout) == 2 else (8, 35)
+        works = []
+        used_tags = []
+        skipped_sensitive = 0
+        scanned_works = 0
+        for raw_work in raw_works:
+            if len(works) >= 6:
+                break
+            if not isinstance(raw_work, dict):
+                continue
+            if str(raw_work.get("media_type") or "").strip().casefold() == "video":
+                continue
+            image_url = ""
+            for field in ("image_url", "original_url", "thumb_url"):
+                candidate = str(raw_work.get(field) or "").strip()
+                if candidate.lower().startswith(("http://", "https://")):
+                    image_url = candidate
+                    break
+            if not image_url:
+                continue
+            title = _clean_title(str(raw_work.get("title") or ""))
+            tags = _chrome_work_tags(raw_work)
+            if safe and _chrome_work_is_sensitive(raw_work):
+                skipped_sensitive += 1
+                continue
+            scanned_works += 1
+            idx = len(works) + 1
+            try:
+                image_ref = _download_image(
+                    session, image_url, dest_dir, "work_%d" % idx, media_dir,
+                    referer=referer, headers=dl_headers, timeout=dl_timeout,
+                )
+            except ImportFailure:
+                continue
+            work_id = str(raw_work.get("work_id") or raw_work.get("id") or raw_work.get("key") or idx).strip()
+            work_url = str(raw_work.get("url") or "").strip()
+            if not work_url:
+                if platform == "pixiv":
+                    work_url = "https://www.pixiv.net/artworks/%s" % work_id.split("_p")[0]
+                else:
+                    work_url = "https://x.com/%s/status/%s" % (handle, work_id.split("_")[0])
+            page_count = _chrome_int(raw_work.get("page_count") or raw_work.get("album_count") or 1, 0) or 1
+            x_restrict = _chrome_int(raw_work.get("xRestrict"), 0)
+            if not title:
+                title = ("Pixiv 作品 %s" % work_id) if platform == "pixiv" else ("Twitter 作品 %d" % idx)
+            likes = _parse_count(raw_work.get("likes") if raw_work.get("likes") is not None else raw_work.get("likeCount"))
+            bookmarks = _parse_count(raw_work.get("bookmarks") if raw_work.get("bookmarks") is not None else raw_work.get("bookmarkCount"))
+            work = {
+                "image": image_ref,
+                "title": title[:200],
+                "likes": likes,
+                "bookmarks": bookmarks,
+                "url": work_url,
+                "work_id": work_id,
+                "create_date": str(
+                    raw_work.get("created_at") or raw_work.get("create_date") or raw_work.get("createDate") or ""
+                ),
+                "width": _chrome_int(raw_work.get("width")),
+                "height": _chrome_int(raw_work.get("height")),
+                "page_count": page_count,
+                "xRestrict": x_restrict,
+                "original_url": image_url,
+                "tags": tags,
+            }
+            for extra_key in ("album_id", "album_index", "album_count", "is_album", "media_index", "rating", "source", "author"):
+                if extra_key in raw_work:
+                    work[extra_key] = raw_work.get(extra_key)
+            works.append(work)
+            used_tags.extend(tags)
+        if not works:
+            if raw_works and safe and skipped_sensitive:
+                raise ImportFailure(
+                    "no_preview",
+                    "Chrome 登录态采集到的作品均被安全模式过滤（%d 件），未取得可用预览图。" % skipped_sensitive,
+                    status=422,
+                )
+            detail = "；".join(str(e) for e in bridge_errors[:2] if str(e).strip()) or bridge_note
+            suffix = "：%s" % detail[:180] if detail else ""
+            raise ImportFailure("no_preview", "Chrome 登录态采集未取得可用预览图%s" % suffix, status=422)
+
+        # 头像（失败不致命）
+        avatar_ref = ""
+        avatar_url = str(user.get("avatar") or "").strip()
+        if avatar_url.lower().startswith(("http://", "https://")):
+            try:
+                avatar_ref = _download_image(
+                    session, avatar_url, dest_dir, "avatar", media_dir,
+                    referer=referer, headers=dl_headers, timeout=(8, 22),
+                )
+            except ImportFailure:
+                avatar_ref = ""
+
+        stats = user.get("stats") if isinstance(user.get("stats"), dict) else {}
+        followers = _parse_count(stats.get("followers"))
+        following = _parse_count(stats.get("following"))
+        likes_collects = _parse_count(stats.get("likes_collects"))
+        posted = _parse_count(stats.get("posted")) or len(raw_works)
+        if platform == "pixiv":
+            handle = ""
+            uid = key
+            name = str(user.get("name") or user.get("userId") or "").strip() or ("Pixiv %s" % uid)
+            bio = str(user.get("bio") or "").strip()
+            location = str(user.get("location") or user.get("region") or "").strip()
+            level_tags = []
+            for tag in used_tags:
+                low = tag.casefold()
+                if len(tag) > 24 or _is_sensitive(tag) or tag in set(STYLE_TAG_PRESETS):
+                    continue
+                if any(word.casefold() in low for word in ("r-18", "r18", "r-15", "r15", "オリジナル", "original")):
+                    continue
+                level_tags.append(tag)
+            ip_tags = _dedupe(level_tags, limit=8)
+            main_tag = infer_main_tag("pixiv", name, bio, " ".join(ip_tags))
+            titles = " ".join(str(w.get("title") or "") for w in works)
+            style_tags = infer_style_tags("pixiv", main_tag, name, bio, titles, " ".join(used_tags))
+            is_artist = True
+            news = 0
+        else:
+            name = _clean_title(str(user.get("name") or user.get("handle") or handle)) or handle
+            bio = _clean_title(str(user.get("bio") or ""))
+            location = _clean_title(str(user.get("location") or ""))
+            raw_tags = _dedupe(used_tags)
+            ip_tags = _dedupe(
+                [tag for tag in raw_tags if tag not in STYLE_TAG_PRESETS and not _is_sensitive(tag)],
+                limit=8,
+            )
+            titles = " ".join(str(w.get("title") or "") for w in works)
+            main_tag = infer_main_tag("twitter", name, bio, " ".join(raw_tags), titles)
+            style_tags = infer_style_tags("twitter", main_tag, name, bio, titles, " ".join(raw_tags))
+            is_artist = main_tag == "插画师"
+
+        label_text = "Pixiv" if platform == "pixiv" else "Twitter/X"
+        social_links = [{"label": "%s 主页" % ("Pixiv" if platform == "pixiv" else "Twitter/X"), "url": target.get("profile_url") or bridge_target["profile_url"]}]
+        website = user.get("website")
+        website_url = ""
+        if isinstance(website, dict):
+            website_url = str(website.get("url") or "").strip()
+        elif isinstance(website, str):
+            website_url = website.strip()
+        if website_url and website_url.rstrip("/").casefold() != str(profile_url).rstrip("/").casefold():
+            if "pixiv.net" in website_url.casefold():
+                website_label = "Pixiv 主页"
+            elif "twitter.com" in website_url.casefold() or "x.com" in website_url.casefold():
+                website_label = "Twitter/X 链接"
+            else:
+                website_label = "个人网站"
+            social_links.append({"label": website_label, "url": website_url})
+
+        now = _now_text()
+        raw = {
+            "id": aid,
+            "name": name,
+            "nickname": name,
+            "platform": platform,
+            "platform_label": label_text,
+            "profile_url": target.get("profile_url") or bridge_target["profile_url"],
+            "avatar": avatar_ref,
+            "bio": bio,
+            "location": location,
+            "stats": {
+                "followers": followers,
+                "following": following,
+                "likes_collects": likes_collects,
+                "posted": posted,
+            },
+            "tags": ip_tags,
+            "style_tags": style_tags,
+            "main_tag": main_tag,
+            "category": main_tag,
+            "categories": [main_tag],
+            "representative_works": works,
+            "social_links": social_links,
+            "following_order": 9999,
+            "is_following": False,
+            "unread_count": 0,
+            "is_artist": is_artist,
+            "last_updated": now,
+            "notes_note": "",
+            "source": "url_import",
+            "raw_import": {
+                "platform": platform,
+                "user_id": key if platform == "pixiv" else handle,
+                "profile_url": target.get("profile_url") or bridge_target["profile_url"],
+                "fetched_at": now,
+                "method": "chrome_bridge",
+                "candidate_count": len(raw_works),
+                "selected_works": len(works),
+                "scanned_works": scanned_works,
+                "skipped_sensitive": skipped_sensitive,
+                "partial": partial,
+                "note": bridge_note,
+                "errors": [str(e)[:200] for e in bridge_errors[:5]],
+            },
+        }
+        if platform == "pixiv":
+            raw["pixiv_id"] = key
+        else:
+            raw["handle"] = handle
+            raw["twitter_id"] = str(user.get("id") or "")
+        info = {
+            "platform": platform,
+            "platform_label": label_text,
+            "user_id": key if platform == "pixiv" else handle,
+            "profile_url": target.get("profile_url") or bridge_target["profile_url"],
+            "works": len(works),
+            "artists": name,
+            "method": "chrome_bridge",
+        }
+        _commit_media_dir(snapshot)
+        return raw, info
+    except ImportFailure:
+        _rollback_media_dir(dest_dir, snapshot)
+        raise
+    except Exception as exc:
+        _rollback_media_dir(dest_dir, snapshot)
+        raise ImportFailure("fetch_failed", "Chrome 登录态采集失败：%s" % _short_error(exc), status=422)
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+
 def fetch_profile(target, media_dir, timeout=(10, 25), safe_mode=None):
-    """抓取主页并下载头像/预览图；返回 (raw_artist, info)。"""
-    if target["platform"] == "pixiv":
-        return _fetch_pixiv(target, media_dir, timeout=timeout, safe_mode=safe_mode)
-    if target["platform"] == "twitter":
-        return _fetch_twitter(target, media_dir, timeout=timeout)
-    raise ImportFailure("unsupported_url", "暂不支持该平台链接。", status=422)
+    """抓取主页并下载头像/预览图；返回 (raw_artist, info)。
+
+    task-57：Pixiv/Twitter 优先走 Chrome 登录态采集桥；扩展未连接时才回退旧公开接口。
+    一旦扩展在线，Chrome 路径失败直接抛错（保留旧预览），不再匿名抓取受保护站点。
+    """
+    platform = str(target.get("platform") or "").strip().lower()
+    if platform in ("pixiv", "twitter") and _chrome_bridge is not None:
+        try:
+            available = bool(_chrome_bridge.is_available())
+        except Exception:
+            available = False
+        if available:
+            return _fetch_chrome_profile(target, media_dir, timeout=timeout, safe_mode=safe_mode)
+    if platform == "pixiv":
+        raw, info = _fetch_pixiv(target, media_dir, timeout=timeout, safe_mode=safe_mode)
+    elif platform == "twitter":
+        raw, info = _fetch_twitter(target, media_dir, timeout=timeout)
+    else:
+        raise ImportFailure("unsupported_url", "暂不支持该平台链接。", status=422)
+    if isinstance(info, dict) and platform in ("pixiv", "twitter"):
+        info = dict(info)
+        info["fallback"] = "chrome_bridge_unavailable"
+        info["note"] = "Chrome 登录态采集通道未连接，使用旧采集方式。"
+    return raw, info

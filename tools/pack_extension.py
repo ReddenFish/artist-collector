@@ -22,25 +22,38 @@ ROOT = Path(__file__).resolve().parent.parent
 EXT = ROOT / "extension"
 DIST = ROOT / "dist"
 ZIP_CANONICAL_NAME = "画师收集器-关注采集插件.zip"
-ZIP_ASCII_NAME = "artist-collector-extension-1.0.0.zip"
+ZIP_ASCII_NAME = "artist-collector-extension-1.2.0.zip"
 CHECKSUM_NAME = "SHA256SUMS.txt"
 FIXED_DATE = (2026, 1, 1, 0, 0, 0)
 
-# 只打包运行所需文件 + 面向使用者的文档；图标预览与额外尺寸不入包。
+# 只打包运行所需文件 + 面向使用者的文档；图标预览、额外尺寸、开发用测试报告不入包。
+# 1.2.0 起包含 Chrome 登录态采集桥：background 通过 importScripts 加载 bridge.js，
+# popup 加载 popup_bridge.js，后台按需注入 content/browser_collect.js。
 INCLUDED_FILES = [
     "manifest.json",
     "background.js",
+    "bridge.js",
     "popup.html",
     "popup.css",
     "popup.js",
+    "popup_bridge.js",
     "shared/sites.js",
     "content/collector.js",
+    "content/browser_collect.js",
     "icons/icon16.png",
     "icons/icon32.png",
     "icons/icon48.png",
     "icons/icon128.png",
     "README.md",
     "TEST_REPORT.md",
+]
+
+# 不依赖 manifest 声明的运行文件：bridge 两处 importScripts 与 popup_bridge 脚本，
+# 以及 background 按需注入到临时标签页的 browser_collect.js。
+BRIDGE_RUNTIME_FILES = [
+    "bridge.js",
+    "popup_bridge.js",
+    "content/browser_collect.js",
 ]
 
 
@@ -151,9 +164,19 @@ def validate_zip(path: Path) -> dict:
         zip_set = set(names)
         for required in ("background.js", "popup.html", "popup.css", "popup.js",
                          "shared/sites.js", "content/collector.js",
+                         *BRIDGE_RUNTIME_FILES,
                          "icons/icon16.png", "icons/icon32.png", "icons/icon48.png", "icons/icon128.png"):
             if required not in zip_set:
                 raise PackError(f"zip 缺运行文件：{required}")
+        # 1.2.0 结构防回退：bridge.js 与 browser_collect.js 必须都在包内。
+        background_src = zf.read("background.js").decode("utf-8")
+        if "importScripts('bridge.js')" not in background_src or "bridge.js" not in zip_set:
+            raise PackError("1.2.0 运行文件不完整：background 依赖 bridge.js")
+        popup_src = zf.read("popup.html").decode("utf-8")
+        if "popup_bridge.js" not in zip_set or 'src="popup_bridge.js"' not in popup_src:
+            raise PackError("1.2.0 运行文件不完整：popup 依赖 popup_bridge.js")
+        if "content/browser_collect.js" not in zip_set:
+            raise PackError("1.2.0 运行文件不完整：缺少 content/browser_collect.js")
         entries = [{"name": info.filename, "size": info.file_size, "compressed": info.compress_size,
                     "date": "%04d-%02d-%02d %02d:%02d:%02d" % info.date_time} for info in zf.infolist()]
         return {"path": path, "bytes": len(raw), "sha256": _sha256(raw), "entries": entries,

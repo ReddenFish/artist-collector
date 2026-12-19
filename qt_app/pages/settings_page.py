@@ -1,14 +1,16 @@
 """设置页面（Qt 原生界面）。
 
-包含四个卡片（与网页版「设置」对齐，并适配桌面端交互）：
+包含五个卡片（与网页版「设置」对齐，并适配桌面端交互）：
 1. 自动同步与抓取：GET/POST ``/api/settings``；合并且仅提交接口允许的 5 个字段
    （enabled / interval_hours / sources / sync_eagle / safe_mode），保留其它键。
 2. 登录 Cookie（进阶）：GET/POST ``/api/crawler-auth``；输入框为密码模式、永不回显
    已保存内容；保存传 ``{"platform": key, "cookie": 新值}``，清除传
    ``{"platform": key, "cookie": ""}``；仅保存本机、仅用于本软件抓取。
-3. Chrome 关注采集插件：安装步骤、复制扩展路径、打开关注列表、支持平台与小red书限制、
+3. Chrome 登录态采集：GET ``/api/chrome-bridge/status``；展示扩展在线状态、最近心跳、
+   已同步登录态站点和重连指引；页面可见时每 2 秒轮询，失败保留上次状态。
+4. Chrome 关注采集插件：安装步骤、复制扩展路径、打开关注列表、支持平台与小red书限制、
    离线包说明（固定路径 ``G:\\画师收集器\\extension``）。
-4. 关于与服务状态：版本、API 地址、数据统计、登录平台、爬虫能力（health / crawler）。
+5. 关于与服务状态：版本、API 地址、数据统计、登录平台、爬虫能力（health / crawler）。
 
 写操作均带忙碌锁（禁用按钮/输入，防双击），失败弹 error toast 且恢复可操作；
 所有后台请求走 ``shell.run_async``，不阻塞 GUI 线程。
@@ -21,6 +23,9 @@ settingsSave / settingsReset / settingsRunInfo / settingsSyncError /
 settingsAuthCard / settingsAuthRow_<key> / settingsAuthStatus_<key> /
 settingsAuthUpdated_<key> / settingsAuthInput_<key> / settingsAuthSave_<key> /
 settingsAuthClear_<key> / settingsAuthError /
+settingsChromeBridgeCard / settingsChromeBridgeBadge / settingsChromeBridgeRefresh /
+settingsChromeBridgeLastSeen / settingsChromeBridgeCookieSync / settingsChromeBridgeSites /
+settingsChromeBridgeGuide / settingsChromeBridgeCopyExtensions / settingsChromeBridgeError /
 settingsPluginCard / settingsCopyExtPath / settingsCopyZipPath / settingsOpenFollowing /
 settingsExtPath / settingsExtZipPath /
 settingsAboutCard / settingsAboutRefresh / settingsAboutVersion / settingsAboutApi /
@@ -41,6 +46,7 @@ from PyQt5.QtWidgets import (
 
 from .base import BasePage
 from ..theme import C
+from ..widgets.chrome_bridge_card import ChromeBridgeCard
 from ..widgets.common import clear_layout, fmt_count, make_button
 
 
@@ -367,6 +373,7 @@ class SettingsPage(BasePage):
 
         self._build_sync_card()
         self._build_auth_card()
+        self._build_chrome_bridge_card()
         self._build_plugin_card()
         self._build_about_card()
         self.content_layout.addStretch(1)
@@ -1214,7 +1221,20 @@ class SettingsPage(BasePage):
         box.exec_()
         return box.clickedButton() is ok_btn
 
-    # ---- 3) Chrome 关注采集插件 ------------------------------------------
+    # ---- 3) Chrome 登录态采集桥 -----------------------------------------
+    def _build_chrome_bridge_card(self) -> None:
+        """插入「Chrome 登录态采集」状态卡（独立 widget，自带 2 秒轮询）。"""
+        self.bridge_card = ChromeBridgeCard(
+            self.content,
+            api=self.shell.api,
+            runner=getattr(self.shell, "run_async", None),
+            toast=self._toast,
+        )
+        self.content_layout.addWidget(self.bridge_card)
+        # 页头「刷新状态」同时立即检查采集桥（页面内部刷新不重复触发，避免每次轮询翻倍）。
+        self.reload_btn.clicked.connect(lambda _=False: self.bridge_card.refresh())
+
+    # ---- 4) Chrome 关注采集插件 ------------------------------------------
     def _build_plugin_card(self) -> None:
         card, lay, head = self._make_card(
             "settingsPluginCard",
@@ -1396,7 +1416,7 @@ class SettingsPage(BasePage):
         foot.setWordWrap(True)
         lay.addWidget(foot)
 
-    # ---- 4) 关于与服务状态 ----------------------------------------------
+    # ---- 5) 关于与服务状态 ----------------------------------------------
     def _build_about_card(self) -> None:
         card, lay, head = self._make_card(
             "settingsAboutCard",
@@ -1631,8 +1651,20 @@ class SettingsPage(BasePage):
     # 数据加载
     # ------------------------------------------------------------------
     def on_show(self) -> None:
+        if hasattr(self, "bridge_card"):
+            self.bridge_card.start_polling()
         if not self._loaded or (time.monotonic() - self._loaded_at) > 6.0:
             self.refresh(force=False)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        if hasattr(self, "bridge_card"):
+            self.bridge_card.start_polling()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if hasattr(self, "bridge_card"):
+            self.bridge_card.stop_polling()
+        super().hideEvent(event)
 
     def refresh(self, force: bool = False) -> None:
         if self._loading:

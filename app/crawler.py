@@ -54,6 +54,14 @@ except ImportError:  # pragma: no cover - 包方式导入
     from app import crawl_policy as _crawl_policy
     from app import crawl_links as _crawl_links
 
+try:  # task-57：Chrome 登录态采集桥（可用时 X/Pixiv 优先，不走匿名旧直连）
+    import chrome_bridge as _chrome_bridge
+except ImportError:  # pragma: no cover - 取决于启动方式
+    try:
+        from app import chrome_bridge as _chrome_bridge
+    except Exception:  # noqa: BLE001 - 模块不可用时自动保留旧直连
+        _chrome_bridge = None
+
 PLATFORMS = (
     "pixiv", "twitter", "gelbooru",
     "artstation", "bilibili", "mihuashi", "weibo", "xiaohongshu",
@@ -737,6 +745,10 @@ def suggest_targets(artist: Any) -> dict[str, list[str]]:
 # ---------------------------------------------------------------------------
 class _NetworkError(Exception):
     pass
+
+
+class CrawlCancelled(Exception):
+    """用户取消了当前抓取任务（在来源/保存边界协作式停止）。"""
 
 
 class _SourceError(Exception):
@@ -1706,6 +1718,356 @@ def _download_candidates(
     if failures:
         errors.append(_format_item_errors("图片下载失败", failures))
     return [work for work in works if work is not None], errors
+
+
+def _chrome_bridge_ready() -> bool:
+    """Chrome 扩展心跳在线时才走 Chrome 采集；模块缺失/异常均视为不可用。"""
+    if _chrome_bridge is None:
+        return False
+    try:
+        return bool(_chrome_bridge.is_available())
+    except Exception:  # noqa: BLE001 - 弹窗/状态读取异常不应拖垮旧直连
+        return False
+
+
+def _chrome_work_tags(work: Mapping[str, Any]) -> list[str]:
+    raw = work.get("tags")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    tags: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        tag = re.sub(r"\s+", " ", _html_mod.unescape(item)).strip()[:80]
+        if tag and tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            tags.append(tag)
+    return tags[:24]
+
+
+def _chrome_work_is_sensitive(work: Mapping[str, Any]) -> bool:
+    """Chrome 返回的敏感评级/标题/标签统一按现有 safe_mode 规则过滤。"""
+    title = str(work.get("title") or "")
+    tags = _chrome_work_tags(work)
+    if _is_sensitive(" ".join([title] + tags)):
+        return True
+    rating = str(work.get("rating") or "").strip().casefold()
+    if rating in ("sensitive", "explicit", "r18", "r-18", "restricted", "nsfw", "adult"):
+        return True
+    if work.get("possibly_sensitive") or work.get("is_sensitive"):
+        return True
+    return _to_int(work.get("xRestrict"), 0) != 0
+
+
+def _chrome_candidate_key(platform: str, work: Mapping[str, Any], index: int, handle: str = "") -> str:
+    """生成全站唯一的 work key；Pixiv 多图页按 `_p<idx>` 展开，X 每图一个 key。"""
+    raw_key = str(work.get("key") or "").strip()
+    raw_id = str(work.get("work_id") or work.get("id") or "").strip()
+    tweet_id = str(work.get("tweet_id") or work.get("tweetId") or "").strip()
+    if platform == "pixiv":
+        prefix = "pixiv_"
+        if raw_key.startswith(prefix):
+            return raw_key
+        if raw_id.startswith(prefix):
+            return raw_id
+        base = raw_id or ("%s_%d" % (raw_key or "pixiv", index + 1))
+        page_count = _to_int(work.get("page_count") or work.get("album_count"), 1)
+        if page_count > 1:
+            album_index = _to_int(
+                work.get("album_index"),
+                max(0, _to_int(work.get("media_index"), index + 1) - 1),
+            )
+            return "pixiv_%s_p%d" % (base, album_index)
+        return "pixiv_%s" % base
+    prefix = "twitter_"
+    if raw_key.startswith(prefix):
+        return raw_key
+    if raw_id.startswith(prefix):
+        return raw_id
+    if not tweet_id:
+        match = re.match(r"(\d+)", raw_id)
+        tweet_id = match.group(1) if match else ""
+    media_index = _to_int(work.get("media_index"), index + 1)
+    if tweet_id:
+        return "twitter_%s_%d" % (tweet_id, media_index)
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_id or handle or "x").strip("_") or "x"
+    return "twitter_%s_%d" % (stem, index + 1)
+
+
+def _crawl_chrome_source(
+    client: _HttpClient,
+    platform: str,
+    configured: list[str],
+    artist_id: str,
+    media_dir: Path,
+    safe_mode: bool,
+    limit: int,
+    reporter: _Reporter,
+    data_dir: Optional[Path] = None,
+    cancel_event: Optional[Any] = None,
+    since: str = "",
+    previous_identities: Optional[set[str]] = None,
+) -> tuple[list[dict[str, Any]], list[str], str, bool]:
+    """task-57：X/Pixiv 的 Chrome 登录态采集来源。
+
+    * Chrome 已经在线时，collect 失败直接报错，不回退匿名 FxTwitter/Pixiv 直连。
+    * 下载仍复用 `_download_candidates`（全局单线程 + 限速），产物结构与旧来源一致。
+    * 图片上限：X 最多 120 张、Pixiv 最多 96 张，同时尊重 max_works/limit。
+    """
+    label = "Twitter/X" if platform == "twitter" else "Pixiv"
+    errors: list[str] = []
+    notes: list[str] = []
+    all_works: list[dict[str, Any]] = []
+    partial = False
+    skipped_sensitive = 0
+    if not _chrome_bridge_ready():
+        return [], ["Chrome 登录态采集通道未连接，无法使用 Chrome 采集。"], "", True
+    hard_cap = 120 if platform == "twitter" else 96
+    try:
+        requested_limit = int(limit or 0)
+    except (TypeError, ValueError):
+        requested_limit = 0
+    max_images = min(requested_limit, hard_cap) if requested_limit > 0 else hard_cap
+    if max_images <= 0:
+        max_images = hard_cap
+    try:
+        cookie = str(_chrome_bridge.get_cookie(platform) or "")
+    except Exception:  # noqa: BLE001 - Cookie 读取失败仍可尝试下载公开图
+        cookie = ""
+    if not cookie:
+        try:
+            cookie = str(_crawler_auth.get_cookie(platform) or "")
+        except Exception:  # noqa: BLE001
+            cookie = ""
+    handles = [str(item).lstrip("@").strip() for item in configured] if platform == "twitter" else []
+    for raw_target in configured:
+        if len(all_works) >= max_images:
+            break
+        remaining = max_images - len(all_works)
+        if platform == "pixiv":
+            uid = str(raw_target).strip()
+            bridge_target = {
+                "platform": "pixiv",
+                "id": uid,
+                "profile_url": "https://www.pixiv.net/users/%s" % uid,
+            }
+            handle = ""
+        else:
+            handle = str(raw_target).lstrip("@").strip()
+            bridge_target = {
+                "platform": "twitter",
+                "id": handle,
+                "profile_url": "https://x.com/%s" % handle,
+            }
+        reporter.emit(platform, 0, 0, "%s：Chrome 登录态采集 @%s…" % (label, handle) if platform == "twitter" else "%s：Chrome 登录态采集用户 %s…" % (label, bridge_target["id"]))
+        try:
+            data = _chrome_bridge.collect(
+                platform,
+                bridge_target,
+                mode="crawl",
+                limit=remaining,
+                timeout=300,
+                include_r18=not safe_mode,
+                cancel_event=cancel_event,
+                since=str(since or ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - Chrome 已连接但失败：记错误、绝不匿名回退
+            cancelled_cls = getattr(_chrome_bridge, "ChromeBridgeCancelled", ())
+            if cancelled_cls and isinstance(exc, cancelled_cls):
+                raise CrawlCancelled("抓取已取消。") from exc
+            errors.append("%s：Chrome 登录态采集失败：%s" % (label, str(exc).strip()[:240] or _brief_exc(exc)))
+            partial = True
+            continue
+        if not isinstance(data, Mapping):
+            errors.append("%s：Chrome 登录态采集返回格式异常。" % label)
+            partial = True
+            continue
+        reported_platform = str(data.get("platform") or platform).strip().casefold()
+        if reported_platform != platform:
+            errors.append("%s：Chrome 登录态采集返回的平台不匹配（%s）。" % (label, reported_platform))
+            partial = True
+            continue
+        if data.get("partial"):
+            partial = True
+        user = data.get("user") if isinstance(data.get("user"), Mapping) else {}
+        raw_works = data.get("works") if isinstance(data.get("works"), list) else []
+        bridge_errors = data.get("errors") if isinstance(data.get("errors"), list) else []
+        bridge_note = str(data.get("note") or "").strip()
+        if bridge_errors:
+            detail = "；".join(str(item).strip()[:160] for item in bridge_errors[:3] if str(item).strip())
+            if detail:
+                errors.append("%s：Chrome 采集部分失败：%s" % (label, detail))
+                partial = True
+        if bridge_note:
+            notes.append("%s：%s" % (label, bridge_note[:240]))
+        if platform == "twitter" and data_dir is not None and user:
+            # task-55：Chrome 取回的 X 资料同样记录关联链接 sidecar（绝不自动抓取/合并）。
+            try:
+                _crawl_links.record_twitter_profile(
+                    Path(data_dir),
+                    artist_id,
+                    handle,
+                    dict(user),
+                    exclude_handles=list(handles),
+                )
+            except Exception:  # noqa: BLE001 - sidecar 失败不影响作品
+                pass
+        author_name = str(
+            user.get("name")
+            or user.get("screen_name")
+            or user.get("handle")
+            or (("@" + handle) if handle else "")
+            or user.get("id")
+            or ""
+        ).strip()
+        if not author_name:
+            author_name = ("@" + handle) if handle else ("Pixiv 用户 %s" % bridge_target["id"])
+        referer = "https://www.pixiv.net/" if platform == "pixiv" else "https://x.com/"
+        headers = {
+            "User-Agent": _UA,
+            "Referer": referer,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        }
+        if cookie:
+            headers["Cookie"] = cookie
+        candidates: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for index, raw_work in enumerate(raw_works):
+            if len(candidates) >= remaining:
+                break
+            if not isinstance(raw_work, Mapping):
+                continue
+            if str(raw_work.get("media_type") or "").strip().casefold() == "video":
+                continue
+            image_url = ""
+            for field in ("image_url", "original_url", "thumb_url"):
+                value = str(raw_work.get(field) or "").strip()
+                if value.lower().startswith(("http://", "https://")):
+                    image_url = value
+                    break
+            if not image_url:
+                continue
+            title = re.sub(r"\s+", " ", _html_mod.unescape(str(raw_work.get("title") or ""))).strip()
+            tags = _chrome_work_tags(raw_work)
+            if safe_mode and _chrome_work_is_sensitive(raw_work):
+                skipped_sensitive += 1
+                continue
+            key = _chrome_candidate_key(platform, raw_work, index, handle)
+            duplicate_n = 1
+            base_key = key
+            while key in seen_keys:
+                duplicate_n += 1
+                key = "%s_%d" % (base_key, duplicate_n)
+            seen_keys.add(key)
+            raw_id = str(raw_work.get("work_id") or raw_work.get("id") or "").strip()
+            work_id = raw_id or key
+            tweet_id = str(raw_work.get("tweet_id") or raw_work.get("tweetId") or "").strip()
+            if not tweet_id and platform == "twitter":
+                match = re.search(r"(\d{5,})", raw_id or key)
+                tweet_id = match.group(1) if match else ""
+            if not title:
+                title = (
+                    ("Pixiv 作品 %s" % str(raw_work.get("id") or key)) if platform == "pixiv"
+                    else ("Twitter 作品 %s" % (tweet_id or key))
+                )
+            title = title[:200]
+            work_url = str(raw_work.get("url") or "").strip()
+            if not work_url:
+                if platform == "pixiv":
+                    id_match = re.search(r"pixiv_(\d+)", key)
+                    pixiv_id = id_match.group(1) if id_match else (tweet_id or work_id)
+                    work_url = "https://www.pixiv.net/artworks/%s" % pixiv_id
+                else:
+                    work_url = "https://x.com/%s/status/%s" % (handle, tweet_id or work_id)
+            page_count = _to_int(raw_work.get("page_count") or raw_work.get("album_count"), 1) or 1
+            media_index = _to_int(raw_work.get("media_index"), index + 1)
+            x_restrict = _to_int(raw_work.get("xRestrict"), 0)
+            rating = str(raw_work.get("rating") or "").strip().casefold()
+            if rating not in ("safe", "sensitive", "explicit", "unknown", ""):
+                rating = ""
+            if not rating:
+                rating = {0: "safe", 1: "sensitive", 2: "explicit"}.get(x_restrict, "unknown")
+            candidate: dict[str, Any] = {
+                "key": key,
+                "work_id": work_id,
+                "source": platform,
+                "title": title,
+                "url": work_url,
+                "original_url": image_url,
+                "author": author_name,
+                "tags": tags,
+                "created_at": str(
+                    raw_work.get("created_at") or raw_work.get("create_date") or raw_work.get("createDate") or ""
+                ),
+                "rating": rating,
+                "likes": _to_int(raw_work.get("likes")),
+                "bookmarks": _to_int(raw_work.get("bookmarks")),
+                "replies": _to_int(raw_work.get("replies")),
+                "reposts": _to_int(raw_work.get("reposts") or raw_work.get("retweets")),
+                "views": _to_int(raw_work.get("views")),
+                "width": _to_int(raw_work.get("width")),
+                "height": _to_int(raw_work.get("height")),
+                "page_count": page_count,
+                "media_index": media_index,
+                "_image_url": image_url,
+                "_download_headers": dict(headers),
+            }
+            if platform == "pixiv":
+                id_match = re.search(r"pixiv_(\d+)", key)
+                default_album_id = id_match.group(1) if id_match else re.sub(r"_p\d+$", "", work_id)
+                album_index = _to_int(raw_work.get("album_index"), max(0, media_index - 1))
+                album_id = str(raw_work.get("album_id") or default_album_id or work_id)
+                candidate["album_id"] = album_id
+                candidate["album_index"] = album_index
+                candidate["album_count"] = page_count
+                candidate["is_album"] = bool(page_count > 1)
+            else:
+                if tweet_id:
+                    candidate["tweet_id"] = tweet_id
+                for extra_key in ("album_id", "album_index", "album_count", "is_album"):
+                    if extra_key in raw_work:
+                        candidate[extra_key] = raw_work.get(extra_key)
+                if raw_work.get("possibly_sensitive"):
+                    candidate["rating"] = "sensitive"
+            # 增量预过滤：早于截止日/边界同身份的旧作品在下载前就丢弃，避免更新时重复下载
+            # 与触发平台限流；与 _filter_incremental_new 的规则保持一致。
+            if since:
+                created = _work_date_utc(candidate)
+                ident = _work_identity(candidate)
+                prev_ids = previous_identities or set()
+                if created:
+                    if created < since or (created == since and ident in prev_ids):
+                        continue
+                elif ident in prev_ids:
+                    continue
+            candidates.append(candidate)
+        if not candidates:
+            if skipped_sensitive:
+                notes.append("%s：安全模式过滤了 %d 件敏感作品，未留下可抓取作品" % (label, skipped_sensitive))
+            elif not bridge_errors:
+                notes.append("%s：Chrome 登录态采集未返回可抓取作品" % label)
+            reporter.emit(platform, 0, 0, "%s：Chrome 登录态采集未取得可抓取作品" % label)
+            continue
+        reporter.emit(platform, 0, len(candidates), "%s：读取 Chrome 采集媒体 0/%d" % (label, len(candidates)))
+        works, download_errors = _download_candidates(
+            client, candidates, artist_id, media_dir, label, platform, reporter
+        )
+        if download_errors:
+            errors.extend("%s：%s" % (label, text) for text in download_errors)
+        all_works.extend(works)
+        reporter.emit(
+            platform,
+            len(all_works),
+            len(all_works),
+            "%s：Chrome 采集完成 %d 件" % (label, len(works)),
+        )
+    note = "；".join(text for text in notes if text)
+    if not all_works and not errors and not note:
+        note = "%s：Chrome 登录态采集未获取到可抓取作品" % label
+    return all_works, errors, note, bool(partial or errors)
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -4029,6 +4391,88 @@ def _cleanup_unreferenced_images(
     return errors
 
 
+_X_SNOWFLAKE_RE = re.compile(r"(?<!\d)(\d{17,20})(?!\d)")
+_X_SNOWFLAKE_EPOCH_MS = 1288834974657
+
+
+def _snowflake_to_utc(value: Any) -> str:
+    """由 X/Twitter 状态 ID（snowflake）推导 UTC 时间；非 X ID 返回空串。"""
+    for raw in _X_SNOWFLAKE_RE.findall(str(value or "")):
+        try:
+            ms = (int(raw) >> 22) + _X_SNOWFLAKE_EPOCH_MS
+            dt = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if 2006 <= dt.year <= 2100:
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+    return ""
+
+
+def _work_date_utc(work: Any) -> str:
+    """作品的 UTC 时间（YYYY-MM-DD HH:MM:SS）；X 旧数据缺失 created_at 时由 tweet_id/key/url 推导。"""
+    if not isinstance(work, dict):
+        return ""
+    for field in ("created_at", "create_date", "date", "published_at", "publish_time"):
+        value = _iso_to_utc(work.get(field))
+        if value:
+            return value
+    if str(work.get("source") or "").strip().casefold() in ("twitter", "x"):
+        parts = [str(work.get(field) or "") for field in ("tweet_id", "status_id", "work_id", "id", "key", "url")]
+        return _snowflake_to_utc(" ".join(parts))
+    return ""
+
+
+def _work_identity(work: Any) -> str:
+    """稳定的作品身份键；旧 works 与本次新抓作品都带 key（缺失时回退到 URL 等）。"""
+    if not isinstance(work, dict):
+        return ""
+    for field in ("key", "work_id", "id", "url", "eagle_item_id"):
+        value = str(work.get(field) or "").strip()
+        if value:
+            return field + ":" + value
+    return "title:%s|%s" % (str(work.get("title") or ""), str(work.get("image") or ""))
+
+
+def _incremental_cutoff(works: list[dict[str, Any]]) -> str:
+    """旧作品中最新的 UTC 日期；没有任何可判定日期时返回空串（该平台回退全量）。"""
+    dates = [d for d in (_work_date_utc(w) for w in works) if d]
+    return max(dates) if dates else ""
+
+
+def _filter_incremental_new(
+    previous: list[dict[str, Any]], fresh: list[dict[str, Any]], cutoff: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """从本次抓取结果中只保留增量新作，返回 (新作品, 旧作品中需保留的部分)。
+
+    * 作品带日期：保留 created_at > cutoff；等于 cutoff 时仅当身份键是旧作品中没有的
+      （避免把边界旧作反复当新增上传）；早于 cutoff 的丢弃；
+    * 作品无日期：仅当身份键不在旧作品里时保留；
+    * 与旧作品同身份键的新作覆盖旧作（旧 Eagle 字段由调用方按需回填）。
+    """
+    prev = [w for w in previous if isinstance(w, dict)]
+    prev_by_identity = {_work_identity(w): w for w in prev}
+    seen: set[str] = set()
+    kept: list[dict[str, Any]] = []
+    for work in fresh:
+        if not isinstance(work, dict):
+            continue
+        ident = _work_identity(work)
+        if not ident or ident in seen:
+            continue
+        created = _work_date_utc(work)
+        if created:
+            if created < cutoff:
+                continue
+            if created == cutoff and ident in prev_by_identity:
+                continue
+        elif ident in prev_by_identity:
+            continue
+        seen.add(ident)
+        kept.append(work)
+    merged_old = [w for w in prev if _work_identity(w) not in seen]
+    return kept, merged_old
+
+
 def crawl_artist(
     artist_id: str,
     targets: Any,
@@ -4044,6 +4488,9 @@ def crawl_artist(
     eagle_base_url: str = "http://127.0.0.1:8788",
     eagle_data_dir: Any = None,
     eagle_timeout: float = 60.0,
+    use_chrome_bridge: Optional[bool] = None,
+    cancel_event: Optional[Any] = None,
+    incremental: bool = False,
 ) -> dict[str, Any]:
     """抓取各来源并合并，下载图片、原子写盘。
 
@@ -4057,6 +4504,15 @@ def crawl_artist(
     参数错误（artist_id/targets 不合法、没有目标、max_works 非正整数、
     不支持的 only_platform 或所选来源没有目标）抛 ValueError；单个来源或
     图片的错误只记入 sources.<source>.errors，不抛异常。
+
+    task-57：`use_chrome_bridge=None`（默认自动）时，X/Pixiv 在 Chrome 登录态
+    采集通道在线时只走 Chrome 来源；Chrome 已连接但失败不回退匿名旧直连。
+    通道未连接时保留旧直连并在 note 说明。显式 True 强制 Chrome，False 强制旧路径。
+
+    incremental=True：对「已有旧作品且能判定旧作品最新日期」的来源做增量更新：
+    把旧作品最大日期作为 cutoff 传给 Chrome 采集（since），抓回后仅保留日期
+    >= cutoff 的新作品，与旧作品合并后只上传新增作品到 Eagle；旧作品（含其
+    Eagle 引用）原样保留。没有旧作品或旧作品没有可用日期的来源仍全量抓取。
     """
     aid = _validate_artist_id(artist_id)
     normalized = normalize_targets(targets)
@@ -4076,6 +4532,10 @@ def crawl_artist(
         safe = safe_mode.strip().casefold() not in ("0", "false", "no", "off", "")
     else:
         safe = bool(safe_mode)
+    if isinstance(incremental, str):
+        incremental_enabled = incremental.strip().casefold() not in ("0", "false", "no", "off", "")
+    else:
+        incremental_enabled = bool(incremental)
     limit = _resolve_limit(max_works)
     default_data = _PROJECT_ROOT / "data"
     data_root = _resolve_dir(data_dir, default_data, "data_dir")
@@ -4093,6 +4553,11 @@ def crawl_artist(
     except (OSError, ValueError):
         previous_doc_works = []
     previous_by_source: dict[str, list[dict[str, Any]]] = {platform: [] for platform in PLATFORMS}
+    previous_all_by_source: dict[str, list[dict[str, Any]]] = {platform: [] for platform in PLATFORMS}
+    for _work in previous_doc_works:
+        _source = str(_work.get("source") or "")
+        if _source in PLATFORMS:
+            previous_all_by_source[_source].append(_work)
     if selected:
         # 只抓单个来源时，保留其他来源已抓到的作品，避免行内抓取覆盖整份结果。
         try:
@@ -4123,13 +4588,40 @@ def crawl_artist(
         "xiaohongshu": _crawl_xiaohongshu_source,
     }
     platforms_to_crawl = [selected] if selected else list(PLATFORMS)
+    # 增量窗口：每个来源取旧作品的最新日期；只有已有旧作品且能得到日期才启用增量。
+    incremental_cutoffs: dict[str, str] = {}
+    if incremental_enabled and max_works is None:
+        for platform in platforms_to_crawl:
+            prev_for_platform = previous_all_by_source.get(platform) or []
+            if prev_for_platform:
+                cutoff = _incremental_cutoff(prev_for_platform)
+                if cutoff:
+                    incremental_cutoffs[platform] = cutoff
+    incremental_active = bool(incremental_cutoffs)
     for platform in platforms_to_crawl:
+        if cancel_event is not None and cancel_event.is_set():
+            raise CrawlCancelled("抓取已取消。")
         configured = normalized[platform]
         if not configured:
             continue
         label = _label(platform)
+        used_chrome = False
+        chrome_connected = _chrome_bridge_ready() if platform in ("twitter", "pixiv") else False
+        if platform in ("twitter", "pixiv"):
+            if use_chrome_bridge is True or (use_chrome_bridge is None and chrome_connected):
+                used_chrome = True
         try:
-            if platform == "twitter" and source_functions[platform] is _crawl_twitter_source:
+            if used_chrome:
+                works, errors, note, partial = _crawl_chrome_source(
+                    client, platform, configured, aid, media_root, safe, limit, reporter,
+                    data_dir=data_root,
+                    cancel_event=cancel_event,
+                    since=incremental_cutoffs.get(platform, ""),
+                    previous_identities={
+                        _work_identity(w) for w in (previous_all_by_source.get(platform) or []) if isinstance(w, dict)
+                    } if platform in incremental_cutoffs else None,
+                )
+            elif platform == "twitter" and source_functions[platform] is _crawl_twitter_source:
                 works, errors, note, partial = source_functions[platform](
                     client, configured, aid, media_root, safe, limit, reporter,
                     data_dir=data_root,
@@ -4138,6 +4630,15 @@ def crawl_artist(
                 works, errors, note, partial = source_functions[platform](
                     client, configured, aid, media_root, safe, limit, reporter
                 )
+            if (
+                platform in ("twitter", "pixiv")
+                and not used_chrome
+                and use_chrome_bridge is None
+                and not chrome_connected
+            ):
+                note = (str(note or "") + "；" if note else "") + "Chrome 登录态采集通道未连接，使用旧采集方式。"
+        except CrawlCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - 来源异常不得拖垮整次抓取
             works, errors, note, partial = (
                 [],
@@ -4150,6 +4651,29 @@ def crawl_artist(
         source_notes[platform] = str(note or "")
         source_partial[platform] = bool(partial)
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise CrawlCancelled("抓取已取消。")
+
+    # 增量过滤：只保留比旧作品更新的作品；旧作品（及其 Eagle 引用）原样保留。
+    previous_kept: dict[str, list[dict[str, Any]]] = {platform: [] for platform in PLATFORMS}
+    new_counts: dict[str, int] = {platform: 0 for platform in PLATFORMS}
+    upload_ids: set[int] = set()
+    for platform in platforms_to_crawl:
+        if platform in incremental_cutoffs:
+            kept, merged_old = _filter_incremental_new(
+                previous_all_by_source.get(platform) or [],
+                source_works[platform],
+                incremental_cutoffs[platform],
+            )
+            source_works[platform] = kept
+            previous_kept[platform] = merged_old
+            # 增量模式下旧作品无需重复上传 Eagle；仅新增候选进入上传列表。
+            upload_ids.update(id(work) for work in kept)
+            new_counts[platform] = len(kept)
+        else:
+            upload_ids.update(id(work) for work in source_works[platform])
+            new_counts[platform] = len(source_works[platform])
+
     # task-55：读取 Twitter 资料关联链接 sidecar（只读本地文件，不触发其它平台抓取）。
     linked_accounts: list[dict[str, Any]] = []
     try:
@@ -4160,10 +4684,15 @@ def crawl_artist(
     all_works: list[dict[str, Any]] = []
     if selected:
         for platform in PLATFORMS:
-            all_works.extend(source_works[platform] if platform == selected else previous_by_source[platform])
+            if platform == selected:
+                all_works.extend(source_works[platform])
+                all_works.extend(previous_kept[platform])
+            else:
+                all_works.extend(previous_by_source[platform])
     else:
         for platform in PLATFORMS:
             all_works.extend(source_works[platform])
+            all_works.extend(previous_kept[platform])
     final_works = _sort_works(all_works)
     now = datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -4177,12 +4706,19 @@ def crawl_artist(
             sources[platform] = {
                 "targets": list(normalized[platform]),
                 "count": len(previous_by_source[platform]),
+                "new_count": 0,
+                "previous": len(previous_by_source[platform]),
+                "total": len(previous_by_source[platform]),
                 "errors": [],
             }
             continue
+        _prev_count = len(previous_kept.get(platform) or [])
         entry: dict[str, Any] = {
             "targets": list(normalized[platform]),
             "count": len(source_works[platform]),
+            "new_count": len(source_works[platform]),
+            "previous": _prev_count,
+            "total": len(source_works[platform]) + _prev_count,
             "errors": list(source_errors[platform]),
         }
         if source_notes[platform]:
@@ -4206,11 +4742,20 @@ def crawl_artist(
     def build_result(
         works: list[dict[str, Any]], errors: list[str], notes: list[str]
     ) -> dict[str, Any]:
+        if not works:
+            _new_count = 0
+        elif incremental_active:
+            _new_count = sum(new_counts.values())
+        else:
+            _new_count = len(works)
         payload: dict[str, Any] = {
             "works": works,
             "sources": sources,
             "crawler_last": now,
             "safe_mode": safe,
+            "incremental": incremental_active,
+            "new_count": _new_count,
+            "total_count": len(works),
         }
         if errors:
             payload["errors"] = errors
@@ -4222,38 +4767,62 @@ def crawl_artist(
 
     selected_failed = bool(selected and not source_works[selected] and source_errors[selected])
     # 本次抓取没有作品且有错误：保留旧 works 文件与旧图片，返回空结果 + 错误。
-    if selected_failed or (not final_works and top_errors):
+    # 增量模式下若来源失败但旧作品仍在，则继续返回旧作品 + 错误（不丢本地缓存）。
+    if (selected_failed and not incremental_active) or (not final_works and top_errors):
         reporter.emit(
             "done", 0, 0, "抓取失败：%d 条错误，未产出作品，已保留旧结果" % len(top_errors)
         )
         return build_result([], top_errors, top_notes)
 
-    if eagle_upload and final_works:
+    if cancel_event is not None and cancel_event.is_set():
+        raise CrawlCancelled("抓取已取消。")
+
+    # 只上传本次新增候选：增量模式下旧作品保留既有 Eagle 引用，不重复上传。
+    upload_works = [work for work in final_works if id(work) in upload_ids]
+    eagle_pending_error = ""
+    eagle_upload_ok = False
+    if eagle_upload and upload_works:
         try:
             try:
                 import eagle_media as _eagle_media
             except ImportError:  # pragma: no cover - 包方式导入
                 from app import eagle_media as _eagle_media
             folder_id = str(eagle_folder_id or (eagle_artist or {}).get("eagle_folder_id") or "").strip()
-            final_works = _eagle_media.upload_crawler_works(
+            updated_works = _eagle_media.upload_crawler_works(
                 eagle_artist or {"id": aid},
-                final_works,
+                upload_works,
                 media_root,
                 folder_id=folder_id,
                 base_url=eagle_base_url,
                 data_dir=eagle_data_dir if eagle_data_dir is not None else data_root,
                 timeout=eagle_timeout,
             )
-        except Exception as exc:  # noqa: BLE001 - Eagle 入库失败不覆盖旧 works / 旧图片
-            try:
-                _cleanup_unreferenced_images(media_root, aid, previous_doc_works)
-            except Exception:
-                pass
-            message = "Eagle 入库失败：%s" % _brief_exc(exc)
-            reporter.emit("done", 0, 0, message)
-            return build_result([], [message], top_notes)
+            updated_by_identity = {
+                _work_identity(work): work for work in updated_works if isinstance(work, dict)
+            }
+            for work in updated_works:
+                if isinstance(work, dict):
+                    work["storage"] = "eagle"
+            final_works = [
+                updated_by_identity.get(_work_identity(work), work) for work in final_works
+            ]
+            eagle_upload_ok = True
+        except Exception as exc:  # noqa: BLE001 - Eagle 入库失败：保留本地缓存，稍后自动重试
+            # 本地缓存策略：Eagle 不可用/超时/重复冲突时不再丢弃本次下载的图片和作品；
+            # works 保留本地相对路径（/media/crawler/<aid>/... 可直接显示），
+            # 并标记 eagle_pending，由后端自动或手动重试入库。旧作品保持原样。
+            eagle_pending_error = "Eagle 入库失败：%s" % _brief_exc(exc)
+            for work in upload_works:
+                work["storage"] = "local"
+                work["eagle_item_id"] = ""
+            reporter.emit("save", 0, 1, "Eagle 暂不可用，先保存本地缓存（新增 %d 件）…" % len(upload_works))
 
     result = build_result(final_works, top_errors, top_notes)
+    if eagle_pending_error:
+        result["eagle_pending"] = True
+        result["eagle_error"] = eagle_pending_error
+    elif eagle_upload_ok:
+        result["eagle_pending"] = False
     try:
         reporter.emit("save", 0, 1, "保存爬虫结果 %d 件作品…" % len(final_works))
         _atomic_write_json(works_path, result)
@@ -4279,7 +4848,18 @@ def crawl_artist(
             pass
         reporter.emit("save", 1, 1, cleanup_message)
 
-    message = "抓取完成：%d 件作品" % len(final_works)
+    if eagle_pending_error:
+        message = "已保存本地缓存：%d 件作品（%s，稍后自动重试入库）" % (
+            len(final_works), eagle_pending_error,
+        )
+    elif incremental_active:
+        new_total = sum(new_counts.values())
+        if new_total > 0:
+            message = "增量更新：新增 %d 件，当前共 %d 件作品" % (new_total, len(final_works))
+        else:
+            message = "增量更新：未发现新作品，当前共 %d 件作品" % len(final_works)
+    else:
+        message = "抓取完成：%d 件作品" % len(final_works)
     if top_errors:
         message += "，%d 条错误" % len(top_errors)
     reporter.emit("done", len(final_works), len(final_works), message)

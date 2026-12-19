@@ -50,6 +50,16 @@
     </header>
 
     <main>
+      <section id="bridgeCard" class="panel bridge-card" aria-label="Chrome 登录态采集桥">
+        <div class="bridge-row">
+          <span class="bridge-dot" id="bridgeDot" aria-hidden="true"></span>
+          <div class="bridge-copy">
+            <strong id="bridgeTitle">Chrome 登录态采集桥</strong>
+            <span id="bridgeDetail">正在连接…</span>
+          </div>
+          <button id="bridgeRetry" class="btn-small btn-reset" type="button" title="重新检测">检测</button>
+        </div>
+      </section>
       <section id="pageCard" class="panel page-card" data-platform="" data-state="muted" aria-labelledby="pageTitle">
         <div class="page-head">
           <span class="section-label">当前页面</span>
@@ -203,5 +213,6 @@
 
   <script src="shared/sites.js" defer></script>
   <script src="popup.js" defer></script>
+  <script src="popup_bridge.js" defer></script>
 </body>
 </html>
