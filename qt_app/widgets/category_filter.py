@@ -107,6 +107,24 @@ def _artist_main(artist) -> str:
     return MAIN_ALIASES.get(_clean_text(artist.get("main_tag")).casefold()) or "未分类"
 
 
+def is_crawled_artist(artist) -> bool:
+    """「已爬取」口径：后端 /api/artists 的 crawler_count > 0（真实已抓取作品数）。
+
+    注意：crawler_active 只表示配置了抓取目标，不代表已有作品；work_count 是平台
+    作品数，也不等于爬虫已抓取数量。因此这里只认真实返回的 crawler_count。
+    缺失/非法值按 0 处理（不把没有该字段的旧数据误算成已爬取）。
+    """
+    if not isinstance(artist, dict):
+        return False
+    raw = artist.get("crawler_count")
+    if raw is None or isinstance(raw, bool):
+        return False
+    try:
+        return int(raw) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _subtag_list(value) -> list[str]:
     """把 artist.sub_tags 宽松解析为字符串列表（与后端 _iter_artist_subtags 类似）。"""
     if value is None:
@@ -242,12 +260,15 @@ class CategoryFilter(QFrame):
 
         self._selected_main: str = ALL_MAIN
         self._selected_subs: list[str] = []
+        self._crawled_only: bool = False
         self._artists: list[dict] = []
         self._total: int = 0
+        self._crawled_count: int = 0
         self._main_counts: dict[str, int] = {k: 0 for k in MAIN_TAGS}
         self._sub_counts: dict[str, int] = {}
 
         self.main_tab_buttons: dict[str, QPushButton] = {}
+        self.crawled_btn: QPushButton | None = None
         self.sub_chip_buttons: dict[tuple[str, str], QPushButton] = {}
         self._group_rows: list[tuple[str, FlowLayout, _AutoHeightWidget]] = []
 
@@ -381,6 +402,17 @@ class CategoryFilter(QFrame):
         }}
         QPushButton[catRole="clear"]:hover {{ background: #1f2b3d; color: #dbe8ff; border-color: #344c6b; }}
         QPushButton[catRole="clear"]:disabled {{ color: #525b68; background: transparent; border-color: transparent; }}
+        QPushButton[catRole="crawled"] {{
+            background: transparent; border: 1px solid #2c333d; border-radius: 14px;
+            color: #97a3b4; font-weight: 600; padding: 0 11px; font-size: 11px;
+            min-height: 28px; max-height: 28px;
+        }}
+        QPushButton[catRole="crawled"]:hover {{ background: {c['surface2']}; color: {c['text']}; border-color: #3a414b; }}
+        QPushButton[catRole="crawled"][catActive="true"] {{
+            background: {c['accent_soft']}; color: #dbe9ff; border-color: {c['accent_line']};
+        }}
+        QPushButton[catRole="crawled"][catZero="true"] {{ color: #626c7a; }}
+        QPushButton[catRole="crawled"][catZero="true"][catActive="true"] {{ color: #b7c8e6; }}
         QLabel#catEmptyHint {{ color: #788393; font-size: 11.5px; padding: 3px 2px; }}
         """
 
@@ -423,6 +455,7 @@ class CategoryFilter(QFrame):
     def _rebuild_main_buttons(self) -> None:
         clear_layout(self.main_flow)
         self.main_tab_buttons = {}
+        self.crawled_btn = None
         keys = [ALL_MAIN] + list(self._main_order)
         for key in keys:
             label = "全部" if key == ALL_MAIN else self._main_labels.get(key, key)
@@ -438,6 +471,21 @@ class CategoryFilter(QFrame):
             btn.clicked.connect(lambda _checked=False, k=key: self.select_main(k))
             _add_flow(self.main_flow, btn)
             self.main_tab_buttons[key] = btn
+        # 「已爬取」快捷筛选：位于主分类同一行末尾，可与主/二级分类、搜索、侧栏叠加。
+        crawl_btn = QPushButton("已爬取 0", self.main_host)
+        crawl_btn.setObjectName("catCrawledToggle")
+        crawl_btn.setProperty("catRole", "crawled")
+        crawl_btn.setProperty("catActive", "false")
+        crawl_btn.setProperty("catZero", "false")
+        crawl_btn.setFont(app_font(9.2, QFont.DemiBold))
+        crawl_btn.setFixedHeight(28)
+        crawl_btn.setCursor(Qt.PointingHandCursor)
+        crawl_btn.setFocusPolicy(Qt.TabFocus)
+        crawl_btn.setAccessibleName("只看已爬取画师")
+        crawl_btn.setToolTip("只看爬虫已抓取到作品的画师（crawler_count > 0）；可与其他筛选叠加")
+        crawl_btn.clicked.connect(lambda _checked=False: self.toggle_crawled_only())
+        _add_flow(self.main_flow, crawl_btn)
+        self.crawled_btn = crawl_btn
         self.main_host.updateGeometry()
 
     def _rebuild_sub_groups(self) -> None:
@@ -605,6 +653,7 @@ class CategoryFilter(QFrame):
     def _recompute_counts(self) -> None:
         artists = self._artists
         self._total = len(artists)
+        self._crawled_count = sum(1 for a in artists if is_crawled_artist(a))
         main_counts: dict[str, int] = {}
         for canon in self._main_order:
             main_counts[canon] = 0
@@ -706,14 +755,29 @@ class CategoryFilter(QFrame):
         return True
 
     def clear_filters(self, emit: bool = True) -> bool:
-        if self._selected_main == ALL_MAIN and not self._selected_subs:
+        if self._selected_main == ALL_MAIN and not self._selected_subs and not self._crawled_only:
             return False
         self._selected_main = ALL_MAIN
         self._selected_subs = []
+        self._crawled_only = False
         self._refresh_state()
         if emit:
             self._emit_changed()
         return True
+
+    def set_crawled_only(self, value, emit: bool = True) -> bool:
+        """切换「已爬取」筛选（与主/二级分类、搜索、文件夹等条件叠加）。"""
+        new_value = bool(value)
+        if new_value == self._crawled_only:
+            return False
+        self._crawled_only = new_value
+        self._refresh_state()
+        if emit:
+            self._emit_changed()
+        return True
+
+    def toggle_crawled_only(self, emit: bool = True) -> bool:
+        return self.set_crawled_only(not self._crawled_only, emit=emit)
 
     def _emit_changed(self) -> None:
         self.categoryChanged.emit(self._selected_main, list(self._selected_subs))
@@ -738,6 +802,14 @@ class CategoryFilter(QFrame):
         return list(self._selected_subs)
 
     @property
+    def crawled_only(self) -> bool:
+        return bool(self._crawled_only)
+
+    @property
+    def crawled_count(self) -> int:
+        return int(self._crawled_count)
+
+    @property
     def total(self) -> int:
         return self._total
 
@@ -756,10 +828,10 @@ class CategoryFilter(QFrame):
         return int(self._sub_counts.get(canon.casefold(), 0))
 
     def has_active_filters(self) -> bool:
-        return bool(self._selected_main) or bool(self._selected_subs)
+        return bool(self._selected_main) or bool(self._selected_subs) or bool(self._crawled_only)
 
     def active_condition_count(self) -> int:
-        return (1 if self._selected_main else 0) + len(self._selected_subs)
+        return (1 if self._selected_main else 0) + len(self._selected_subs) + (1 if self._crawled_only else 0)
 
     def summary_text(self) -> str:
         if not self.has_active_filters():
@@ -772,12 +844,19 @@ class CategoryFilter(QFrame):
             if picked:
                 parts.append("、".join(picked))
         conditions = self.active_condition_count()
+        tokens: list[str] = []
+        if main_label:
+            tokens.append(main_label)
+        if self._crawled_only:
+            tokens.append("已爬取")
         if parts:
-            return f"{main_label} · {' / '.join(parts)} · {conditions} 项"
-        return f"{main_label} · {conditions} 项"
+            tokens.append(" / ".join(parts))
+        tokens.append(f"{conditions} 项")
+        return " · ".join(tokens)
 
     def current_filters(self) -> dict:
-        return {"main": self._selected_main, "sub_tags": list(self._selected_subs)}
+        return {"main": self._selected_main, "sub_tags": list(self._selected_subs),
+                "crawled_only": bool(self._crawled_only)}
 
     def filters(self) -> dict:
         return self.current_filters()
@@ -785,6 +864,8 @@ class CategoryFilter(QFrame):
     def matches(self, artist: dict) -> bool:
         if not isinstance(artist, dict):
             return not self.has_active_filters()
+        if self._crawled_only and not is_crawled_artist(artist):
+            return False
         if self._selected_main:
             if _artist_main(artist) != self._selected_main:
                 return False
@@ -836,6 +917,26 @@ class CategoryFilter(QFrame):
             )
             btn.setToolTip(f"主分类：{label}（{count} 位画师）" + (" · 已选中" if active else ""))
             _polish(btn)
+
+        crawl_btn = self.crawled_btn
+        if crawl_btn is not None:
+            try:
+                count = int(self._crawled_count)
+                active = bool(self._crawled_only)
+                crawl_btn.setText(f"已爬取 {count}")
+                crawl_btn.setProperty("catCount", count)
+                crawl_btn.setProperty("catActive", "true" if active else "false")
+                crawl_btn.setProperty("catZero", "true" if count == 0 else "false")
+                crawl_btn.setAccessibleName(
+                    f"只看已爬取画师，当前有 {count} 位，{'已选中' if active else '未选中'}"
+                )
+                crawl_btn.setToolTip(
+                    f"只看爬虫已抓取到作品的画师（crawler_count > 0，共 {count} 位）"
+                    + (" · 已选中" if active else "")
+                )
+                _polish(crawl_btn)
+            except RuntimeError:
+                pass
 
         chosen = {x.casefold() for x in self._selected_subs}
         for (gkey, item), btn in self.sub_chip_buttons.items():
@@ -912,4 +1013,5 @@ class CategoryFilter(QFrame):
 __all__ = [
     "CategoryFilter", "ElidedSummaryLabel",
     "ALL_MAIN", "MAIN_TAGS", "MAIN_TAG_LABELS", "MAIN_SLUGS",
+    "is_crawled_artist",
 ]

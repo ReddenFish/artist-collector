@@ -1370,6 +1370,46 @@ def _as_id(value):
     return "" if value is None else str(value).strip()
 
 
+def _manual_lock_reason(artist):
+    """返回非空字符串表示该档案已有人工分类痕迹，自动流程不应覆盖。
+
+    仅根据已落盘字段判断（server 的 PATCH 按契约只写 main_tag/sub_tags 等字段，
+    不新增 classified_by 标记）。DSH 自己写入的记录有 ``classified_by="dsh"`` 与
+    ``classification`` 对象；人工编辑过这些记录但保留 classified_by 时，也能从
+    主标签/自定义标签/缺失来源元数据识别出来。
+    """
+    if not isinstance(artist, dict):
+        return ""
+    cb = artist.get("classified_by")
+    cb_norm = cb.strip().casefold() if isinstance(cb, str) else ""
+    main = _normalize_main(artist.get("main_tag"))
+    raw_tags = artist.get("sub_tags")
+    tags = []
+    if isinstance(raw_tags, (list, tuple)):
+        for item in raw_tags:
+            if isinstance(item, str) and item.strip():
+                tags.append(item.strip())
+    cls = artist.get("classification")
+    if cb_norm == "dsh":
+        if main and main != "插画师":
+            return "main_tag_changed"
+        builtins = {item.casefold() for item in _all_subtags()}
+        if any(tag.casefold() not in builtins for tag in tags):
+            return "custom_subtags"
+        if not isinstance(cls, dict):
+            return "missing_classification_metadata"
+        return ""
+    if cb_norm in ("manual", "user"):
+        return "manual_source"
+    if cb_norm:
+        return "other_source"
+    if tags:
+        return "manual_subtags"
+    if main and main != "未分类":
+        return "manual_main_tag"
+    return ""
+
+
 def _verify_record(artist, rec, job):
     """校验一条记录是否已按本次 run 的期望值落盘（用于幂等重试与写后确认）。"""
     if not isinstance(artist, dict) or not isinstance(rec, dict):
@@ -1441,6 +1481,14 @@ def _merge_once(job, records):
                 continue
             conflicts[rid] = {"error": "concurrent_change", "message": "写入前发现该画师档案已被并发修改（或已在别处更新），已跳过写入，未覆盖您的改动。"}
             continue
+        if not rec.get("lock_main"):
+            reason = _manual_lock_reason(artist)
+            if reason:
+                conflicts[rid] = {
+                    "error": "manual_locked",
+                    "message": "该画师已有人工分类/调整（%s），自动分类已跳过，未覆盖您的改动。" % reason,
+                }
+                continue
         new_main = rec["main_tag"]
         if rec.get("lock_main"):
             # missing_subtags 补标模式：主标签锁定为插画师，只更新 sub_tags 与分类元数据；
@@ -1636,7 +1684,8 @@ def _safe_exc(exc):
 
 class _Job:
     def __init__(self, paths, mode, dry_run, candidates, initial_skipped, run_id,
-                 cli_path, patch_path, batch_size, timeout, max_attempts, images_per_artist, server_lock):
+                 cli_path, patch_path, batch_size, timeout, max_attempts, images_per_artist, server_lock,
+                 manual_skipped=None):
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.done_event = threading.Event()
@@ -1644,6 +1693,7 @@ class _Job:
         self.mode = mode
         self.dry_run = dry_run
         self.candidates = candidates
+        self.manual_skipped = list(manual_skipped or [])
         self.run_id = run_id
         self.run_dir = paths["runs_dir"] / run_id
         self.cli_path = cli_path
@@ -1663,17 +1713,17 @@ class _Job:
         self.message = "任务已创建，正在准备…"
         self.error = None
         self.current = None
-        self.total = len(candidates) + len(initial_skipped)
+        self.total = len(candidates) + len(initial_skipped) + len(self.manual_skipped)
         self.processed = 0
         self.failed = 0
-        self.skipped = len(initial_skipped)
+        self.skipped = len(initial_skipped) + len(self.manual_skipped)
         self.written = 0
         self.unclassified_kept = 0
         self.batch_index = 0
         self.batch_total = max(1, (len(candidates) + batch_size - 1) // batch_size) if candidates else 0
         self.results = []
         self.conflicts = []
-        self.skipped_ids = list(initial_skipped)
+        self.skipped_ids = list(initial_skipped) + list(self.manual_skipped)
         self.backup_files = []
         self.images_checked = 0
         self.read_failures = 0
@@ -1746,6 +1796,7 @@ class _Job:
                 "unclassified_kept": self.unclassified_kept,
                 "conflicts": list(self.conflicts),
                 "skipped_ids": list(self.skipped_ids),
+                "manual_skipped": list(self.manual_skipped),
                 "backup_files": list(self.backup_files),
                 "images_checked": self.images_checked,
                 "read_failures": self.read_failures,
@@ -1950,6 +2001,7 @@ def start(mode="unclassified", ids=None, limit=None, dry_run=False, **kwargs):
             artists = doc["artists"]
             candidates = []
             initial_skipped = []
+            manual_skipped = []
 
             def _make_candidate(idx, artist):
                 aid = _as_id(artist.get("id"))
@@ -1973,6 +2025,11 @@ def start(mode="unclassified", ids=None, limit=None, dry_run=False, **kwargs):
                     if not found:
                         initial_skipped.append(wanted)
                         continue
+                    if _manual_lock_reason(found[1]):
+                        # 人工分类（含 manual/user 来源、非内置自定义标签、
+                        # 改过 main_tag 或缺少 DSH 来源元数据）一律不覆盖。
+                        manual_skipped.append(wanted)
+                        continue
                     cand = _make_candidate(found[0], found[1])
                     if cand is not None:
                         candidates.append(cand)
@@ -1985,11 +2042,22 @@ def start(mode="unclassified", ids=None, limit=None, dry_run=False, **kwargs):
                     if mode == "unclassified":
                         if main_str != "未分类":
                             continue
+                        reason = _manual_lock_reason(artist)
+                        if reason:
+                            aid = _as_id(artist.get("id"))
+                            manual_skipped.append(aid or "（第 %d 位缺少 id）" % (idx + 1))
+                            continue
                     elif mode == "missing_subtags":
                         if main_str != "插画师" or artist.get("sub_tags"):
                             continue
+                        # 保留“人工来源 + 空 sub_tags 的插画师”补标（tools/test_dsh_classify.py
+                        # test_09 明确要求）：这是缺失补全，不覆盖既有 main/category/categories。
                     elif mode == "all":
-                        pass
+                        reason = _manual_lock_reason(artist)
+                        if reason:
+                            aid = _as_id(artist.get("id"))
+                            manual_skipped.append(aid or "（第 %d 位缺少 id）" % (idx + 1))
+                            continue
                     cand = _make_candidate(idx, artist)
                     if cand is None:
                         initial_skipped.append("（第 %d 位缺少 id）" % (idx + 1))
@@ -2014,6 +2082,7 @@ def start(mode="unclassified", ids=None, limit=None, dry_run=False, **kwargs):
             make_job = lambda: _Job(
                 paths, mode, dry_run, candidates, initial_skipped, run_id,
                 cli_path, patch_path, batch_size, timeout, max_attempts, images_per_artist, server_lock,
+                manual_skipped=manual_skipped,
             )
 
             if not candidates:
@@ -2023,8 +2092,10 @@ def start(mode="unclassified", ids=None, limit=None, dry_run=False, **kwargs):
                 job.finished_at = _now_iso()
                 job.elapsed = 0.0
                 job.current = None
-                job.message = ("未找到可处理的画师（mode=%s，limit=%s）：没有待分类的候选。" % (mode, limit)) if not initial_skipped else (
+                job.message = ("未找到可处理的画师（mode=%s，limit=%s）：没有待分类的候选。" % (mode, limit)) if not initial_skipped and not manual_skipped else (
                     "指定的 %d 位画师均不存在，未处理任何画师。" % len(initial_skipped))
+                if not initial_skipped and manual_skipped:
+                    job.message = "有 %d 位画师已有人工分类/调整，已全部跳过，未改写任何档案。" % len(manual_skipped)
                 try:
                     _persist_strict(job)
                 except Exception as exc:
@@ -2067,6 +2138,7 @@ def start(mode="unclassified", ids=None, limit=None, dry_run=False, **kwargs):
                     "cli_path": str(cli_path), "patch_path": str(patch_path),
                     "data_dir": str(paths["data_dir"]), "artists_file": str(paths["artists_file"]),
                     "skipped_ids": list(initial_skipped),
+                    "manual_skipped": list(manual_skipped),
                 }
                 _write_text(run_dir / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
             except OSError:

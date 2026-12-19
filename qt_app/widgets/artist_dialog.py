@@ -23,6 +23,7 @@ from PyQt5.QtWidgets import (
 from ..api import ApiError
 from ..theme import C, app_font
 from .common import FlowLayout, clear_layout, fmt_count, hline, make_button, toast as common_toast
+from .eagle_folder_picker import EagleFolderPicker, NO_LINK_TEXT
 from .detail_parts import (
     ArrowComboBox, AsyncThumb, CRAWLER_PLATFORMS, ElidedLabel, MAIN_TAG_LABELS, PLATFORM_LABELS,
     SOURCE_LABELS, TARGET_HINTS, TARGET_PLACEHOLDERS, main_tag_label,
@@ -193,7 +194,28 @@ QPushButton#dtOpenTargetBtn {
 }
 QPushButton#dtOpenTargetBtn:hover { background: $card_hover; color: $accent_hover; border-color: $accent_line; }
 QPushButton#dtOpenTargetBtn:disabled { color: $dim; background: $surface; border-color: $border_soft; }
+QPushButton#dtPlatformCrawlBtn {
+    background: $surface2; color: $text2; border: 1px solid $border;
+    border-radius: 8px; padding: 0; font-size: 11.5px; font-weight: 600;
+}
+QPushButton#dtPlatformCrawlBtn:hover { background: $card_hover; color: $accent_hover; border-color: $accent_line; }
+QPushButton#dtPlatformCrawlBtn:disabled { color: $dim; background: $surface; border-color: $border_soft; }
 QLabel#dtTargetError { color: $red; font-size: 11px; background: transparent; padding-left: 2px; }
+
+QLineEdit#dtEagleSearch {
+    background: $bg_soft; color: $text; border: 1px solid $border; border-radius: 8px;
+    padding: 6px 8px; font-size: 12px; selection-background-color: $accent_soft;
+}
+QLineEdit#dtEagleSearch:hover { border-color: #3a414b; }
+QLineEdit#dtEagleSearch:focus { border-color: $accent; background: $card; }
+QLineEdit#dtEagleSearch:disabled { background: $surface; color: $dim; border-color: $border_soft; }
+QToolButton#dtEaglePickerBtn {
+    background: $surface2; color: $text2; border: 1px solid $border; border-radius: 8px;
+    font-size: 13px; font-weight: 600; padding: 0;
+}
+QToolButton#dtEaglePickerBtn:hover { background: $card_hover; color: $text; }
+QToolButton#dtEaglePickerBtn:disabled { color: $dim; background: $surface; border-color: $border_soft; }
+QLabel#dtEaglePickCurrent { color: $muted; font-size: 10.5px; background: transparent; }
 
 QComboBox#dtFolderCombo, QComboBox#dtEagleCombo {
     background: $bg_soft; color: $text; border: 1px solid $border; border-radius: 8px;
@@ -786,10 +808,12 @@ class ArtistDetailDialog(QDialog):
         self._eagle_folder_id = str(self.artist.get("eagle_folder_id") or "").strip()
         self._eagle_dirty = False
         self._eagle_populating = False
+        self._eagle_unlink_pending = False
         self._eagle_seq = 0
 
         self._crawler_state: dict = {}
         self._crawler_running = False
+        self._platform_busy: set[str] = set()
         self._crawler_notice: Optional[tuple[str, str]] = None
         self._poll_inflight = False
         self._target_rows: dict[str, dict] = {}
@@ -797,6 +821,7 @@ class ArtistDetailDialog(QDialog):
         self._extra_targets: dict[str, list[str]] = {}
         self._targets_dirty = False
         self._targets_populating = False
+        self._pixiv_autofill_done = False
 
         # ---- 主分类 / 二级分类编辑（独立于 style_tags 与服务端 categories） ----
         self._tax_groups: list[dict] = []
@@ -1138,7 +1163,7 @@ class ArtistDetailDialog(QDialog):
 
     def _build_right_content(self) -> None:
         # ---- 爬虫目标 ----
-        note = _plain_label("留空的平台不会保存目标；填写后点击下方按钮会保存所有目标并立即抓取。", wrap=True)
+        note = _plain_label("留空的平台不会保存目标；可单独点某行「抓取」只抓该平台，或点下方按钮保存所有目标并立即抓取。", wrap=True)
         note.setProperty("dtRole", "hint")
         self.right_layout.addWidget(note)
 
@@ -1153,7 +1178,7 @@ class ArtistDetailDialog(QDialog):
             h.setSpacing(6)
             lab = _plain_label(label, wrap=False)
             lab.setProperty("dtRole", "fieldLabel")
-            lab.setFixedWidth(78)
+            lab.setFixedWidth(64)
             h.addWidget(lab)
             edit = QLineEdit(roww)
             edit.setObjectName("dtTargetEdit")
@@ -1164,6 +1189,15 @@ class ArtistDetailDialog(QDialog):
             edit.setAccessibleName(label + "爬虫目标")
             edit.setToolTip("填写 %s 目标；留空表示该平台不抓取。支持 ID / 用户名 / 标签或完整主页链接。" % label)
             h.addWidget(edit, 1)
+            crawl_btn = QPushButton("抓取")
+            crawl_btn.setObjectName("dtPlatformCrawlBtn")
+            crawl_btn.setProperty("platform", p)
+            crawl_btn.setCursor(Qt.PointingHandCursor)
+            crawl_btn.setFixedSize(48, 34)
+            crawl_btn.setToolTip("只保存并立即抓取 %s 这一个平台；不影响其他平台目标" % label)
+            crawl_btn.setAccessibleName("单独抓取" + label)
+            crawl_btn.clicked.connect(lambda _checked=False, plat=p: self._start_platform_crawl(plat))
+            h.addWidget(crawl_btn)
             open_btn = QPushButton("↗ 访问")
             open_btn.setObjectName("dtOpenTargetBtn")
             open_btn.setCursor(Qt.PointingHandCursor)
@@ -1177,13 +1211,16 @@ class ArtistDetailDialog(QDialog):
             err.setVisible(False)
             rv.addWidget(err)
             self.right_layout.addWidget(roww)
-            self._target_rows[p] = {"edit": edit, "open": open_btn, "error": err, "label": lab, "row": roww}
+            self._target_rows[p] = {
+                "edit": edit, "open": open_btn, "crawl": crawl_btn,
+                "error": err, "label": lab, "row": roww,
+            }
             edit.textChanged.connect(lambda text, plat=p: self._on_target_text_changed(plat, text))
 
         # ---- 抓取状态 ----
         self.right_layout.addSpacing(2)
         self.right_layout.addWidget(self._right_section("抓取状态"))
-        status_note = _plain_label("保存后后台会抓取完整作品；页面不会阻塞，完成后自动刷新作品列表。", wrap=True)
+        status_note = _plain_label("保存后后台会抓取完整作品；页面不会阻塞，完成后自动刷新作品列表。逐平台抓取只启动该平台；提交时会保存所有平台当前已填目标。", wrap=True)
         status_note.setProperty("dtRole", "hint")
         self.right_layout.addWidget(status_note)
         self.crawl_status = _plain_label("", "dtCrawlStatus", wrap=True)
@@ -1214,16 +1251,13 @@ class ArtistDetailDialog(QDialog):
         elab.setProperty("dtRole", "fieldLabel")
         elab.setFixedWidth(78)
         erow.addWidget(elab)
-        self.eagle_combo = ArrowComboBox(self.right_content)
+        elab.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        elab.setContentsMargins(0, 9, 0, 0)
+        # 可搜索选择器：搜索框 + ▾ 展开窗口内嵌 overlay；保留旧 QComboBox 兼容代理。
+        self.eagle_combo = EagleFolderPicker(self.right_content)
         self.eagle_combo.setObjectName("dtEagleCombo")
-        self.eagle_combo.setMinimumHeight(34)
-        self.eagle_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        # 同上：Eagle 路径可能很长，不能让它把右栏最小宽度撑到窗口之外。
-        self.eagle_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.eagle_combo.setMinimumContentsLength(4)
-        self.eagle_combo.setAccessibleName("Eagle 文件夹")
         self.eagle_combo.currentIndexChanged.connect(self._on_eagle_selection_changed)
-        erow.addWidget(self.eagle_combo, 1)
+        erow.addWidget(self.eagle_combo, 1, Qt.AlignTop)
         self.eagle_reload_btn = QPushButton("刷新")
         self.eagle_reload_btn.setObjectName("dtEagleReloadBtn")
         self.eagle_reload_btn.setCursor(Qt.PointingHandCursor)
@@ -1231,7 +1265,7 @@ class ArtistDetailDialog(QDialog):
         self.eagle_reload_btn.setToolTip("重新加载 Eagle 文件夹列表")
         self.eagle_reload_btn.setAccessibleName("重新加载 Eagle 文件夹列表")
         self.eagle_reload_btn.clicked.connect(self._load_eagle_folders)
-        erow.addWidget(self.eagle_reload_btn)
+        erow.addWidget(self.eagle_reload_btn, 0, Qt.AlignTop)
         self.right_layout.addLayout(erow)
         self.eagle_dirty_hint = _plain_label("已选择新文件夹，尚未保存。", "dtEagleDirtyHint", wrap=True)
         self.eagle_dirty_hint.setVisible(False)
@@ -1700,7 +1734,7 @@ class ArtistDetailDialog(QDialog):
             self._tax_populating = False
 
     def _render_taxonomy_section(self) -> None:
-        """左栏「分类与标签」：主分类下拉 + 内容题材/画风/自定义 chips + 显式保存。"""
+        """左栏「分类与标签」：主分类下拉 + 单一自由细分的标签集合 + 显式保存。"""
         if not hasattr(self, "left_body"):
             return
         self.left_body.addWidget(self._left_section_row("分类与标签"))
@@ -1712,8 +1746,9 @@ class ArtistDetailDialog(QDialog):
         v.setSpacing(7)
 
         intro = _plain_label(
-            "主分类与二级分类独立保存，不会改写现有的 style_tags（风格标签）。"
-            "先在此选择，再点击底部「保存分类」；未保存前只在本页生效。",
+            "主分类与细分标签独立保存，不会改写现有的 style_tags（风格标签）。"
+            "在下方自由选择或添加，点击「保存分类」后写入档案；先手动分类保存，"
+            "再试用 DSH 自动分类（仅处理未分类 / 未标注的画师）。",
             "dtTaxSectionHint", wrap=True,
         )
         v.addWidget(intro)
@@ -1763,24 +1798,26 @@ class ArtistDetailDialog(QDialog):
         custom_row.setSpacing(6)
         edit = QLineEdit(panel)
         edit.setObjectName("dtTaxCustomEdit")
-        edit.setAccessibleName("自定义二级分类标签")
-        edit.setPlaceholderText("自定义标签（最多 16 字）")
+        edit.setAccessibleName("自定义细分标签")
+        edit.setPlaceholderText("添加自定义细分标签（最多 16 字）")
         edit.setMaxLength(MAX_CUSTOM_TAG_LEN)
         edit.setMinimumHeight(32)
         edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        edit.setToolTip("输入自定义二级标签后按回车或点「添加」；只能添加普通文字")
+        edit.setToolTip("输入自定义细分标签后按回车或点「添加」；只能添加普通文字。修改已有自定义标签：先点击取消它，再输入新名称添加。")
         edit.returnPressed.connect(self._on_tax_add_custom)
         self.tax_custom_edit = edit
         custom_row.addWidget(edit, 1)
-        add_btn = make_button("添加", "", "dtTaxAddCustomBtn", "把输入的文字作为自定义二级标签加入草稿")
-        add_btn.setAccessibleName("添加自定义二级分类标签")
+        add_btn = make_button("添加", "", "dtTaxAddCustomBtn", "把输入的文字作为自定义细分标签加入草稿")
+        add_btn.setAccessibleName("添加自定义细分标签")
         add_btn.setMinimumHeight(32)
         add_btn.clicked.connect(self._on_tax_add_custom)
         custom_row.addWidget(add_btn)
         v.addLayout(custom_row)
 
         custom_hint = _plain_label(
-            "自定义标签只接受普通文字；已选的自定义标签可再次点击取消。最多 16 字，已选总数最多 10 个。",
+            "细分标签集合不再分内容题材 / 画风：可自由选择内置标签或添加自定义标签，点击标签即选中/取消；"
+            "已选标签可再次点击取消，取消后可随时重新添加。自定义标签只接受普通文字，"
+            "单个标签最多 16 字，已选总数最多 10 个。",
             "dtTaxCustomHint", wrap=True,
         )
         v.addWidget(custom_hint)
@@ -1807,7 +1844,7 @@ class ArtistDetailDialog(QDialog):
         discard.clicked.connect(self._on_tax_discard)
         self.tax_discard_btn = discard
         footer.addWidget(discard)
-        save = make_button("保存分类", "", "dtTaxSaveBtn", "把主分类与二级分类保存到画师档案")
+        save = make_button("保存分类", "", "dtTaxSaveBtn", "把主分类与细分标签保存到画师档案")
         save.setAccessibleName("保存画师分类")
         save.clicked.connect(self._on_tax_save)
         self.tax_save_btn = save
@@ -1819,20 +1856,25 @@ class ArtistDetailDialog(QDialog):
 
     def _add_tax_chip_group(self, layout: QVBoxLayout, host: QWidget, group: dict,
                             selected_keys: set[str]) -> None:
-        items: list[str] = []
+        # items 元素可以是纯标签，也可以是 (groupKey, label)；后者用于在单一
+        # 标签集合里保留来源元数据（subject / style / custom / saved）。
+        items: list[tuple[str, str]] = []
         seen: set[str] = set()
+        key = str(group.get("key") or "")
         for raw in group.get("items") or []:
-            lab = _tax_label(raw)
-            key = _tax_key(lab)
-            if lab and key and key not in seen:
-                seen.add(key)
-                items.append(lab)
+            if isinstance(raw, (tuple, list)) and len(raw) == 2:
+                gk, lab = str(raw[0] or key), _tax_label(raw[1])
+            else:
+                gk, lab = key, _tax_label(raw)
+            ck = _tax_key(lab)
+            if lab and ck and ck not in seen:
+                seen.add(ck)
+                items.append((gk, lab))
         if not items:
             return
-        key = str(group.get("key") or "")
         title = str(group.get("label") or "").strip()
         if not title:
-            title = {"subject": "内容题材", "style": "画风", "custom": "自定义", "saved": "已标注的二级分类"}.get(key, key or "分类")
+            title = {"all": "细分标签", "saved": "已标注的细分标签", "custom": "自定义"}.get(key, "细分标签")
         gw = QWidget(host)
         gw.setObjectName("dtTaxGroup")
         gw.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -1844,8 +1886,8 @@ class ArtistDetailDialog(QDialog):
         head.setSpacing(6)
         glab = _plain_label(title, "dtTaxGroupLabel", wrap=False)
         head.addWidget(glab)
-        if key in ("subject", "style"):
-            tip = _plain_label("可多选", "dtTaxGroupCount", wrap=False)
+        if key in ("subject", "style", "all", "custom", "saved"):
+            tip = _plain_label("可多选 · 可自定义", "dtTaxGroupCount", wrap=False)
             head.addWidget(tip)
         head.addStretch(1)
         gv.addLayout(head)
@@ -1854,7 +1896,7 @@ class ArtistDetailDialog(QDialog):
         flow_host.setObjectName("dtTaxFlow")
         flow_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         fl = FlowLayout(flow_host, margin=0, hspacing=6, vspacing=6)
-        for lab in items:
+        for gk, lab in items:
             ck = _tax_key(lab)
             cnt = self._tax_count_for(lab)
             checked = ck in selected_keys
@@ -1864,7 +1906,8 @@ class ArtistDetailDialog(QDialog):
             btn.setChecked(checked)
             btn.setProperty("taxTag", lab)
             btn.setProperty("taxKey", ck)
-            btn.setProperty("taxGroup", key)
+            btn.setProperty("taxGroup", gk)
+            btn.setProperty("taxSet", "single")
             btn.setCursor(Qt.PointingHandCursor)
             btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
             btn.setMinimumHeight(26)
@@ -1873,7 +1916,7 @@ class ArtistDetailDialog(QDialog):
             btn.clicked.connect(lambda _c=False, t=lab: self._on_tax_chip_clicked(t, _c))
             fl.addWidget(btn)
             self._tax_chip_buttons[lab] = btn
-            self._tax_chip_meta[ck] = {"label": lab, "group": key, "count": cnt}
+            self._tax_chip_meta[ck] = {"label": lab, "group": gk, "count": cnt}
         gv.addWidget(flow_host)
         layout.addWidget(gw)
 
@@ -1890,23 +1933,39 @@ class ArtistDetailDialog(QDialog):
         self._tax_chip_meta = {}
         groups = [g for g in self._tax_groups if isinstance(g, dict) and isinstance(g.get("items"), list)]
         selected_keys = set(_tax_keys(self._tax_draft_subs))
-        if not groups:
-            if self._tax_loading:
-                layout.addWidget(_plain_label("正在读取分类选项…", "dtTaxGroupLabel", wrap=True))
-            elif self._tax_error:
-                layout.addWidget(_plain_label("分类选项暂不可用，二级标签暂不能编辑。", "dtTaxGroupLabel", wrap=True))
-            if self._tax_draft_subs:
-                self._add_tax_chip_group(layout, host, {
-                    "key": "saved", "label": "已标注的二级分类", "items": list(self._tax_draft_subs),
-                }, selected_keys)
+        entries: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        # 单一标签集合：合并内容题材与画风的内置项，不再按两组分别显示标题。
+        for g in groups:
+            gk = str(g.get("key") or "")
+            for raw in g.get("items") or []:
+                lab = _tax_label(raw)
+                ck = _tax_key(lab)
+                if lab and ck and ck not in seen:
+                    seen.add(ck)
+                    entries.append((gk, lab))
+        for lab in self._tax_custom_candidates():
+            ck = _tax_key(lab)
+            if ck and ck not in seen:
+                seen.add(ck)
+                entries.append(("custom", lab))
+        # 服务端未返回某组选项时，已保存/草稿中的标签仍必须能看到并取消。
+        for raw in list(self._tax_saved_subs) + list(self._tax_draft_subs):
+            lab = _tax_label(raw)
+            ck = _tax_key(lab)
+            if lab and ck and ck not in seen:
+                seen.add(ck)
+                entries.append(("saved", lab))
+        if entries:
+            self._add_tax_chip_group(layout, host, {
+                "key": "all", "label": "细分标签", "items": entries,
+            }, selected_keys)
+        elif self._tax_loading:
+            layout.addWidget(_plain_label("正在读取分类选项…", "dtTaxGroupLabel", wrap=True))
+        elif self._tax_error:
+            layout.addWidget(_plain_label("分类选项暂不可用，细分标签暂不能编辑。", "dtTaxGroupLabel", wrap=True))
         else:
-            for g in groups:
-                self._add_tax_chip_group(layout, host, g, selected_keys)
-            custom = self._tax_custom_candidates()
-            if custom:
-                self._add_tax_chip_group(layout, host, {
-                    "key": "custom", "label": "自定义", "items": custom,
-                }, selected_keys)
+            layout.addWidget(_plain_label("暂无可选标签，可在下方添加自定义细分标签。", "dtTaxGroupLabel", wrap=True))
         try:
             layout.invalidate()
             host.adjustSize()
@@ -1949,7 +2008,7 @@ class ArtistDetailDialog(QDialog):
         if checked:
             if key not in current_keys:
                 if len(self._tax_draft_subs) >= MAX_SUB_TAGS:
-                    self._tax_error = "最多选择 %d 个二级分类标签，请先取消一个已选标签。" % MAX_SUB_TAGS
+                    self._tax_error = "最多选择 %d 个细分标签，请先取消一个已选标签。" % MAX_SUB_TAGS
                     self._sync_taxonomy_controls()
                     return
                 self._tax_draft_subs.append(lab)
@@ -2003,7 +2062,7 @@ class ArtistDetailDialog(QDialog):
             self._sync_taxonomy_controls()
             return
         if len(self._tax_draft_subs) >= MAX_SUB_TAGS:
-            self._tax_error = "最多选择 %d 个二级分类标签，请先取消一个已选标签。" % MAX_SUB_TAGS
+            self._tax_error = "最多选择 %d 个细分标签，请先取消一个已选标签。" % MAX_SUB_TAGS
             self._sync_taxonomy_controls()
             return
         self._tax_draft_subs.append(lab)
@@ -2084,7 +2143,7 @@ class ArtistDetailDialog(QDialog):
             try:
                 save.setEnabled(can_write)
                 save.setText("保存中…" if taxy_busy else "保存分类")
-                save.setToolTip("把主分类与二级分类保存到画师档案" if allow else
+                save.setToolTip("把主分类与细分标签保存到画师档案" if allow else
                                 ("正在保存分类…" if taxy_busy else "分类选项暂不可用"))
             except RuntimeError:
                 pass
@@ -2098,7 +2157,7 @@ class ArtistDetailDialog(QDialog):
         if selected is not None:
             try:
                 custom_count = sum(1 for t in self._tax_draft_subs if _tax_key(t) not in self._tax_builtin_map())
-                bits = ["已选 %d / %d 个二级分类" % (draft_count, MAX_SUB_TAGS)]
+                bits = ["已选 %d / %d 个细分标签" % (draft_count, MAX_SUB_TAGS)]
                 if custom_count:
                     bits.append("其中自定义 %d 个" % custom_count)
                 if dirty:
@@ -2111,11 +2170,11 @@ class ArtistDetailDialog(QDialog):
         if scope is not None:
             try:
                 if self._tax_draft_main == "插画师":
-                    scope.setText("为「画师」选择二级分类：内容题材与画风可同时选择（同组/跨组按“任一命中”统计），点击标签即选中/取消。")
+                    scope.setText("为「画师」从下方自由选择或添加细分标签，点击标签即选中/取消；先手动分类保存，再试用 DSH 自动分类（仅处理未分类 / 未标注的画师）。")
                     kind = "hint"
                 else:
                     label = self._tax_main_labels.get(self._tax_draft_main) or main_tag_label(self._tax_draft_main) or self._tax_draft_main
-                    scope.setText("二级分类主要供「画师（插画师）」使用；当前主分类为「%s」，已保存的二级分类仍会保留并显示，不会被强制清空。" % label)
+                    scope.setText("细分标签主要供「画师（插画师）」使用；当前主分类为「%s」，已保存的细分标签仍会保留并显示，不会被强制清空。" % label)
                     kind = "warn"
                 scope.setProperty("kind", kind)
                 try:
@@ -2568,8 +2627,10 @@ class ArtistDetailDialog(QDialog):
 
         if initial:
             self._crawler_notice = None
-        if not self._targets_dirty or initial:
+        if (not self._targets_dirty or initial) and not self._platform_busy:
             self._populate_target_inputs(self.artist)
+        if not self._platform_busy:
+            self._maybe_autofill_pixiv_target()
 
         self._update_top_bar()
         self._sync_poll_timer()
@@ -2806,6 +2867,39 @@ class ArtistDetailDialog(QDialog):
             if row is not None:
                 self._validate_target_row(p, row["edit"].text())
 
+    def _maybe_autofill_pixiv_target(self) -> None:
+        """Pixiv 画师：当抓取目标为空时自动把 pixiv_id 填入 Pixiv 行（只填一次，不标脏）。"""
+        if self._pixiv_autofill_done or self._closed or self._targets_populating:
+            return
+        if self._platform_busy or ("targets" in self._busy) or ("crawl" in self._busy):
+            return
+        platform = str(self.artist.get("platform") or "").strip().lower()
+        if platform != "pixiv":
+            return
+        row = self._target_rows.get("pixiv")
+        if row is None:
+            return
+        if row["edit"].text().strip() or self._extra_targets.get("pixiv"):
+            # 已有用户/已保存目标：不覆盖。
+            self._pixiv_autofill_done = True
+            return
+        pixiv_id = str(self.artist.get("pixiv_id") or "").strip()
+        if not pixiv_id and str(self.artist_id).lower().startswith("pixiv_"):
+            pixiv_id = str(self.artist_id).split("_", 1)[1].strip()
+        if not pixiv_id:
+            return
+        if target_error("pixiv", pixiv_id):
+            return
+        norm = normalize_target("pixiv", pixiv_id)
+        if not norm:
+            return
+        row["edit"].blockSignals(True)
+        row["edit"].setText(norm)
+        row["edit"].blockSignals(False)
+        self._pixiv_autofill_done = True
+        row["edit"].setToolTip("已根据 Pixiv ID 自动填入；可直接点本行「抓取」，或点「保存并开始抓取」。")
+        self._validate_target_row("pixiv", norm)
+
     def _on_target_text_changed(self, platform: str, text: str) -> None:
         if self._targets_populating or self._closed:
             return
@@ -2822,7 +2916,10 @@ class ArtistDetailDialog(QDialog):
         self._target_errors[platform] = err
         row["error"].setText(err)
         row["error"].setVisible(bool(err))
-        can_open = bool(normalized) and bool(self._detail_loaded) and (not self._crawler_running) and (not self._busy)
+        pbusy = platform in self._platform_busy
+        other_busy = bool(self._busy) and not self._platform_busy
+        can_open = (bool(normalized) and bool(self._detail_loaded) and (not self._crawler_running)
+                    and (not other_busy) and (not pbusy) and not self._closed)
         row["open"].setEnabled(can_open)
         if normalized:
             row["open"].setToolTip("在浏览器打开 %s 目标：%s" % (PLATFORM_LABELS.get(platform, platform), target_url(platform, normalized)))
@@ -2934,20 +3031,32 @@ class ArtistDetailDialog(QDialog):
             return
         running = bool(self._crawler_running)
         loaded = bool(self._detail_loaded)
-        busy = bool(self._busy)
+        closed = bool(self._closed)
         start_busy = ("targets" in self._busy) or ("crawl" in self._busy)
+        # 逐平台抓取进行中时，只禁用该平台行；其他平台仍可编辑（旧的全局忙状态仍全禁用）。
+        global_busy = bool(self._busy) and not self._platform_busy
+        any_platform_busy = bool(self._platform_busy)
         for p in CRAWLER_PLATFORMS:
             row = self._target_rows.get(p)
             if row is None:
                 continue
-            editable = bool(loaded and not running and not busy)
+            pbusy = p in self._platform_busy
+            editable = bool(loaded and not running and not global_busy and not pbusy and not closed)
             row["edit"].setEnabled(editable)
             if not editable:
                 row["open"].setEnabled(False)
             else:
                 self._validate_target_row(p, row["edit"].text())
+            crawl_btn = row.get("crawl")
+            if crawl_btn is not None:
+                crawl_btn.setEnabled(bool(loaded and not running and not global_busy and not pbusy and not closed))
+                crawl_btn.setText("抓取中" if pbusy else "抓取")
+                crawl_btn.setToolTip(
+                    "正在单独抓取 %s…" % PLATFORM_LABELS.get(p, p) if pbusy else
+                    "只保存并立即抓取 %s 这一个平台；不影响其他平台目标" % PLATFORM_LABELS.get(p, p)
+                )
         btn = self.start_crawl_btn
-        btn.setEnabled(bool(loaded and not running and not busy))
+        btn.setEnabled(bool(loaded and not running and not self._busy and not closed))
         if start_busy:
             btn.setText("正在启动…")
         elif running:
@@ -2961,6 +3070,205 @@ class ArtistDetailDialog(QDialog):
         else:
             btn.setToolTip("保存所有非空的平台目标，并立即开始在后台抓取")
         self._render_crawler_notice()
+
+    def _recompute_targets_dirty(self, exclude_platform: Optional[str] = None) -> bool:
+        """平台保存后，只按未被本次保存覆盖的其它平台输入重算 targets_dirty。"""
+        saved = self.artist.get("crawler_targets") if isinstance(self.artist.get("crawler_targets"), dict) else {}
+        for p in CRAWLER_PLATFORMS:
+            if p == exclude_platform:
+                continue
+            row = self._target_rows.get(p)
+            if row is None:
+                continue
+            raw = row["edit"].text().strip()
+            vals = saved.get(p) if isinstance(saved.get(p), (list, tuple)) else (
+                [saved.get(p)] if isinstance(saved.get(p), str) else []
+            )
+            first = ""
+            for v in vals:
+                if isinstance(v, str) and v.strip():
+                    first = v.strip()
+                    break
+            if raw != first:
+                self._targets_dirty = True
+                return True
+        self._targets_dirty = False
+        return False
+
+    def _start_platform_crawl(self, platform: str) -> None:
+        """逐平台抓取：严格校验所选平台；提交时携带所有平台当前已填目标，只启动所选平台。"""
+        if self._closed or self._crawler_running:
+            return
+        key = "platform:%s" % platform
+        if key in self._busy:
+            return
+        if not self._detail_loaded:
+            self._notify("画师资料尚未加载完成，请稍后再试。", "warn")
+            return
+        row = self._target_rows.get(platform)
+        if row is None:
+            return
+        label = PLATFORM_LABELS.get(platform, platform)
+        raw = row["edit"].text().strip()
+        self._validate_target_row(platform, raw)
+        vals: list[str] = []
+        if raw:
+            err = target_error(platform, raw)
+            if err:
+                row["edit"].setFocus()
+                self._set_crawler_notice(err, "error")
+                self._notify(err, "error", 5200)
+                return
+            norm = normalize_target(platform, raw)
+            if norm:
+                vals.append(norm)
+        for ex in self._extra_targets.get(platform, []):
+            exn = normalize_target(platform, ex) or str(ex).strip()
+            if exn and exn not in vals:
+                vals.append(exn)
+        if len(vals) > 10:
+            msg = "%s 目标最多 10 个（当前 %d 个），请删减后重试。" % (label, len(vals))
+            self._set_crawler_notice(msg, "error")
+            self._notify(msg, "error", 5200)
+            return
+        if not vals:
+            msg = "请先填写 %s 目标，再点本行「抓取」。" % label
+            row["edit"].setFocus()
+            self._set_crawler_notice(msg, "error")
+            self._notify(msg, "error", 5200)
+            return
+        self._platform_busy.add(platform)
+        if not self._begin_busy(key):
+            self._platform_busy.discard(platform)
+            return
+        self._set_crawler_notice("正在单独保存并抓取 %s…" % label, "accent")
+        # 后端 POST /api/crawler 会用 targets 整体替换三家目标，因此逐平台抓取
+        # 也必须携带其它平台当前已填的目标，避免把其它平台的已保存目标清空；
+        # 只把 platform 传给后端，让后台任务仅启动这一个平台的抓取。
+        targets_payload: dict[str, list[str]] = {}
+        saved_map = self.artist.get("crawler_targets")
+        saved_map = saved_map if isinstance(saved_map, dict) else {}
+        for other in CRAWLER_PLATFORMS:
+            if other == platform:
+                pvals = list(vals)
+            else:
+                rowp = self._target_rows.get(other)
+                rawp = rowp["edit"].text().strip() if rowp is not None else ""
+                pvals = []
+                if rawp and not target_error(other, rawp):
+                    n = normalize_target(other, rawp)
+                    if n:
+                        pvals.append(n)
+                elif rawp:
+                    # 其它平台输入了无效文字：不阻断本次逐平台抓取，也不清空其旧目标。
+                    sv = saved_map.get(other)
+                    if isinstance(sv, list):
+                        for item in sv:
+                            if isinstance(item, str) and item.strip():
+                                sn = normalize_target(other, item.strip()) or item.strip()
+                                if sn and sn not in pvals:
+                                    pvals.append(sn)
+                for ex in self._extra_targets.get(other, []):
+                    exn = normalize_target(other, ex) or str(ex).strip()
+                    if exn and exn not in pvals:
+                        pvals.append(exn)
+                pvals = pvals[:10]
+            if pvals:
+                targets_payload[other] = pvals
+        payload = {
+            "artist_id": self.artist_id,
+            "targets": targets_payload,
+            "sync_eagle": True,
+            "platform": platform,
+        }
+
+        def refresh_saved_platform(res: dict, upd: Optional[dict]) -> None:
+            """只刷新该平台输入，保留其它平台尚未保存的编辑。"""
+            saved_map = None
+            if isinstance(upd, dict) and isinstance(upd.get("crawler_targets"), dict):
+                saved_map = upd.get("crawler_targets")
+            raw_list = saved_map.get(platform) if isinstance(saved_map, dict) else None
+            server_vals: list[str] = []
+            if isinstance(raw_list, (list, tuple)):
+                server_vals = [str(v).strip() for v in raw_list if isinstance(v, str) and str(v).strip()]
+            elif isinstance(raw_list, str) and raw_list.strip():
+                server_vals = [raw_list.strip()]
+            if not server_vals:
+                server_vals = list(vals)
+            first = server_vals[0] if server_vals else ""
+            extras: list[str] = []
+            for ex in server_vals[1:]:
+                exn = normalize_target(platform, ex) or ex
+                if exn and exn != first and exn not in extras:
+                    extras.append(exn)
+            row["edit"].blockSignals(True)
+            row["edit"].setText(first)
+            row["edit"].blockSignals(False)
+            if extras:
+                self._extra_targets[platform] = extras
+            else:
+                self._extra_targets.pop(platform, None)
+            base = "填写 %s 目标；留空表示该平台不抓取。" % label
+            if extras:
+                base += "\n另有已保存的 %d 个目标，保存时会一并保留。" % len(extras)
+            row["edit"].setToolTip(base)
+
+        def work():
+            return self.api.post("/api/crawler", payload)
+
+        def ok(res):
+            self._platform_busy.discard(platform)
+            if not self._alive():
+                return
+            self._end_busy(key)
+            res = res if isinstance(res, dict) else {}
+            upd = res.get("artist") if isinstance(res.get("artist"), dict) else None
+            if isinstance(upd, dict):
+                merged = dict(self.artist)
+                merged.update(upd)
+                self.artist = merged
+            else:
+                cur_targets = self.artist.get("crawler_targets")
+                cur_targets = dict(cur_targets) if isinstance(cur_targets, dict) else {}
+                cur_targets[platform] = vals
+                self.artist["crawler_targets"] = cur_targets
+                self.artist["crawler_active"] = True
+            # 只刷新该平台；其它平台编辑不被服务端完整 targets 覆盖。
+            refresh_saved_platform(res, upd)
+            self._recompute_targets_dirty(exclude_platform=platform)
+            started = bool(res.get("started", True))
+            msg = str(res.get("message") or "").strip()
+            self._crawler_running = started
+            if started:
+                if not msg:
+                    msg = "已保存 %s 目标，正在后台抓取。" % label
+                self._set_crawler_notice(msg, "accent")
+                self._notify(msg, "success", 3600)
+                self._sync_poll_timer()
+            else:
+                if not msg:
+                    msg = "已保存 %s 目标。" % label
+                self._set_crawler_notice(msg, "ok")
+                self._notify(msg, "success", 3200)
+            self._render_left()
+            self._update_top_bar()
+            self._update_controls()
+            self.changed.emit()
+
+        def err(exc):
+            self._platform_busy.discard(platform)
+            if not self._alive():
+                return
+            self._end_busy(key)
+            msg = _error_text(exc)
+            if isinstance(exc, ApiError) and (exc.code == "crawler_busy" or exc.status == 409):
+                self._crawler_running = True
+                self._sync_poll_timer()
+            self._set_crawler_notice("保存/抓取失败：" + msg, "error")
+            self._notify("保存/抓取失败：" + msg, "error", 5600)
+            self._update_controls()
+
+        self._async(work, ok, err)
 
     def _start_crawl(self) -> None:
         if self._closed or self._crawler_running or self._busy:
@@ -3177,39 +3485,41 @@ class ArtistDetailDialog(QDialog):
             return
         combo = self.eagle_combo
         self._eagle_populating = True
-        combo.blockSignals(True)
         try:
-            combo.clear()
             current = str(self._eagle_folder_id or "").strip()
             if self._eagle_state == "loading":
-                combo.addItem("正在加载 Eagle 文件夹…", "")
+                combo.set_placeholder("正在加载 Eagle 文件夹…")
                 combo.setEnabled(False)
                 self.eagle_path_label.setText("正在加载 Eagle 文件夹列表…")
                 _tone(self.eagle_path_label, "muted")
             elif self._eagle_state == "error":
-                combo.addItem("Eagle 文件夹不可用", "")
+                combo.set_placeholder("Eagle 文件夹不可用")
                 combo.setEnabled(False)
                 self.eagle_path_label.setText("Eagle 文件夹加载失败：" + (self._eagle_error or "请稍后重试"))
                 _tone(self.eagle_path_label, "error")
             else:
-                combo.addItem("不关联 Eagle 文件夹", "")
+                items: list[dict] = [{
+                    "fid": "",
+                    "text": NO_LINK_TEXT,
+                    "tooltip": "解除当前 Eagle 文件夹关联（保存关联后生效）",
+                }]
                 seen: set[str] = set()
                 for f in self._eagle_folders:
                     fid = str(f.get("id") or f.get("folder_id") or f.get("folderId") or "").strip()
                     if not fid or fid in seen:
                         continue
                     seen.add(fid)
-                    combo.addItem(self._folder_display(f), fid)
-                    try:
-                        path = str(f.get("path") or f.get("full_path") or "").strip()
-                        if path:
-                            combo.setItemData(combo.count() - 1, path, Qt.ToolTipRole)
-                    except Exception:
-                        pass
+                    display = self._folder_display(f)
+                    path = str(f.get("path") or f.get("full_path") or "").strip()
+                    items.append({"fid": fid, "text": display, "tooltip": path or display or fid})
                 if current and current not in seen:
-                    combo.addItem("当前绑定的文件夹（列表未找到）", current)
-                idx = combo.findData(current)
-                combo.setCurrentIndex(idx if idx >= 0 else 0)
+                    items.append({
+                        "fid": current,
+                        "text": "当前绑定的文件夹（列表未找到）",
+                        "tooltip": "当前绑定的文件夹 ID：%s（Eagle 列表未找到）" % current,
+                    })
+                # 用 set_options 而非 setCurrentIndex：不触发 currentIndexChanged（旧逻辑由信号处理 dirty）。
+                combo.set_options(items, current)
                 if current:
                     folder = self._find_eagle_folder(current)
                     if folder is not None:
@@ -3224,7 +3534,6 @@ class ArtistDetailDialog(QDialog):
                     _tone(self.eagle_path_label, "muted")
                 combo.setEnabled(True)
         finally:
-            combo.blockSignals(False)
             self._eagle_populating = False
         self._update_eagle_controls()
 
@@ -3598,12 +3907,21 @@ class ArtistDetailDialog(QDialog):
                 return
         super().keyPressEvent(ev)
 
+    def _shutdown_eagle_picker(self) -> None:
+        try:
+            picker = getattr(self, "eagle_combo", None)
+            if picker is not None and hasattr(picker, "shutdown"):
+                picker.shutdown()
+        except Exception:
+            pass
+
     def closeEvent(self, ev) -> None:
         self._closed = True
         try:
             self._crawler_poll_timer.stop()
         except Exception:
             pass
+        self._shutdown_eagle_picker()
         self._detail_seq += 1
         self._eagle_seq += 1
         super().closeEvent(ev)
@@ -3614,6 +3932,7 @@ class ArtistDetailDialog(QDialog):
             self._crawler_poll_timer.stop()
         except Exception:
             pass
+        self._shutdown_eagle_picker()
         self._detail_seq += 1
         self._eagle_seq += 1
         super().reject()
@@ -3624,6 +3943,7 @@ class ArtistDetailDialog(QDialog):
             self._crawler_poll_timer.stop()
         except Exception:
             pass
+        self._shutdown_eagle_picker()
         super().done(r)
 
 

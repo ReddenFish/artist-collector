@@ -98,6 +98,8 @@ _FX_UA = "FxTwitter/1.0 (+https://github.com/FxEmbed/FxEmbed)"
 _RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 
 _PIXIV_BASE = "https://www.pixiv.net"
+# Pixiv 单作品最多允许 200 页；同时用作异常 pageCount 的防御上限。
+_PIXIV_MAX_PAGES = 200
 _PIXIV_HEADERS = {
     "User-Agent": _UA,
     "Accept": "application/json, text/plain, */*",
@@ -249,7 +251,7 @@ _TW_RESERVED = {
 }
 _GEL_HOSTS = {"gelbooru.com", "www.gelbooru.com", "m.gelbooru.com", "mobile.gelbooru.com"}
 _ART_RESERVED_FIRST = {
-    "artwork", "artworks", "projects", "project", "search", "collections",
+    "artwork", "artworks", "artists", "projects", "project", "search", "collections",
     "marketplace", "about", "jobs", "learning", "blog", "contests",
     "challenges", "print", "prints", "followers", "following", "likes",
 }
@@ -434,7 +436,7 @@ def _parse_artstation_target(text: str) -> str:
         if host != "artstation.com" and not host.endswith(".artstation.com"):
             raise _bad_target("artstation", text, "链接域名必须是 artstation.com")
         segments = [urllib.parse.unquote(seg) for seg in (parts.path or "").split("/") if seg]
-        if segments and segments[0].casefold() in ("users", "user"):
+        if segments and segments[0].casefold() in ("users", "user", "artists"):
             segments = segments[1:]
         username = segments[0] if segments else ""
     else:
@@ -1753,6 +1755,53 @@ def _pixiv_tags(body: Mapping[str, Any]) -> list[str]:
     return tags
 
 
+_PIXIV_URL_KEYS = ("original", "regular", "small", "thumb", "mini")
+_PIXIV_PAGE_TOKEN_RE = re.compile(
+    r"(?i)(_p)0(?=(?:_[A-Za-z0-9]+)?\.(?:jpe?g|png|gif|webp|avif|bmp)(?=$|[?#]))"
+)
+_PIXIV_PAGE_TOKEN_BARE_RE = re.compile(r"(?i)(_p)0(?=$|[?#])")
+
+
+def _pixiv_page_url(url: str, page_index: int) -> str:
+    """把 Pixiv 第 0 页图片地址改写为第 page_index 页（p0 → p1、p2…）。
+
+    仅改写文件名中的 ``_p0`` 页码标记，保留目录、扩展名（含 ``_master1200``
+    等质量后缀）和查询串；无法识别页码时，第 0 页原样返回，其余页返回空串，
+    避免拼出并不存在的图片地址。
+    """
+    text = str(url or "").strip()
+    if not text or page_index <= 0:
+        return text
+    for pattern in (_PIXIV_PAGE_TOKEN_RE, _PIXIV_PAGE_TOKEN_BARE_RE):
+        rewritten, count = pattern.subn(lambda match: match.group(1) + str(page_index), text, count=1)
+        if count:
+            return rewritten
+    return ""
+
+
+def _pixiv_page_variant_urls(urls: Any, page_index: int) -> tuple[str, str]:
+    """按 original → regular → small → thumb → mini 为单页选择地址。
+
+    返回 ``(下载地址, original_url)``；若该页没有 original，则 original_url
+    退回所选地址。不同质量档位的页码标记分别改写，避免原始地址缺失时无法翻页。
+    """
+    selected = ""
+    original = ""
+    if isinstance(urls, Mapping):
+        for url_key in _PIXIV_URL_KEYS:
+            value = urls.get(url_key)
+            if not (isinstance(value, str) and value.strip().lower().startswith("http")):
+                continue
+            page_url = _pixiv_page_url(value.strip(), page_index)
+            if not page_url:
+                continue
+            if not selected:
+                selected = page_url
+            if url_key == "original" and not original:
+                original = page_url
+    return selected, original or selected
+
+
 def _pixiv_detail(client: _HttpClient, illust_id: str, safe_mode: bool) -> Optional[dict[str, Any]]:
     try:
         payload = _get_json(
@@ -1778,32 +1827,30 @@ def _pixiv_detail(client: _HttpClient, illust_id: str, safe_mode: bool) -> Optio
         if safe_mode and (x_restrict != 0 or _is_sensitive(" ".join([title, description] + tags))):
             return None
         urls = body.get("urls")
-        image_url = ""
-        if isinstance(urls, Mapping):
-            # 原图优先（original → regular → small → thumb），保留 mini 作为最后兜底。
-            for url_key in ("original", "regular", "small", "thumb", "mini"):
-                value = urls.get(url_key)
-                if isinstance(value, str) and value.strip().lower().startswith("http"):
-                    image_url = value.strip()
-                    break
-        if not image_url:
+        declared_pages = _to_int(body.get("pageCount"), 1)
+        if declared_pages < 1:
+            declared_pages = 1
+        declared_pages = min(declared_pages, _PIXIV_MAX_PAGES)
+        page_specs: list[tuple[str, str]] = []
+        for page_index in range(declared_pages):
+            selected_url, original_url = _pixiv_page_variant_urls(urls, page_index)
+            if not selected_url:
+                break
+            page_specs.append((selected_url, original_url))
+        if not page_specs:
             raise _SourceError("没有可下载的图片地址")
-        original_url = image_url
-        if isinstance(urls, Mapping):
-            original = urls.get("original")
-            if isinstance(original, str) and original.strip():
-                original_url = original.strip()
+        page_count = len(page_specs)
         rating = {0: "safe", 1: "sensitive", 2: "explicit"}.get(x_restrict, "unknown")
         user_name = str(body.get("userName") or "").strip() or ("Pixiv 用户 %s" % raw_id)
-        return {
+        base: dict[str, Any] = {
             "key": "pixiv_%s" % raw_id,
             "work_id": raw_id,
             "source": "pixiv",
             "title": title,
             "url": "%s/artworks/%s" % (_PIXIV_BASE, raw_id),
-            "original_url": original_url,
+            "original_url": "",
             "author": user_name,
-            "tags": tags,
+            "tags": list(tags),
             "created_at": _iso_to_utc(body.get("createDate"), timezone.utc),
             "rating": rating,
             "likes": _to_int(body.get("likeCount")),
@@ -1813,14 +1860,33 @@ def _pixiv_detail(client: _HttpClient, illust_id: str, safe_mode: bool) -> Optio
             "views": _to_int(body.get("viewCount")),
             "width": _to_int(body.get("width")),
             "height": _to_int(body.get("height")),
-            "page_count": _to_int(body.get("pageCount")),
-            "_image_url": image_url,
-            "_download_headers": {
+            "page_count": page_count,
+        }
+        page_candidates: list[dict[str, Any]] = []
+        for page_index, (image_url, original_url) in enumerate(page_specs):
+            candidate = dict(base)
+            candidate["tags"] = list(tags)
+            candidate["original_url"] = original_url
+            candidate["_image_url"] = image_url
+            candidate["_download_headers"] = {
                 "User-Agent": _UA,
                 "Referer": _PIXIV_BASE + "/",
                 "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            },
-        }
+            }
+            if page_count > 1:
+                # 多图帖每页拆成独立 work：key / work_id 都必须逐页唯一，
+                # 否则下载组装会把多页压成一张。_p<index> 与 Pixiv 文件名的
+                # 0 基页码一致；media_index 按其他多图来源约定从 1 开始。
+                candidate["key"] = "pixiv_%s_p%d" % (raw_id, page_index)
+                candidate["work_id"] = "%s_p%d" % (raw_id, page_index)
+                candidate["media_index"] = page_index + 1
+            page_candidates.append(candidate)
+        primary = dict(page_candidates[0])
+        if len(page_candidates) > 1:
+            # 保持 _pixiv_detail 对单页/旧调用返回 dict 的兼容；多图页列表通过
+            # 私有字段交给 _crawl_pixiv_source 展开，_public_work 会剥离。
+            primary["_page_candidates"] = page_candidates
+        return primary
     except _SourceError as exc:
         raise _SourceError("作品 %s：%s" % (illust_id, exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 单作品解析异常转成可读错误
@@ -1936,8 +2002,21 @@ def _crawl_pixiv_source(
     if failures:
         errors.append(_format_item_errors("Pixiv 作品详情获取失败", failures))
 
+    # 多图帖：详情返回的每个候选都携带逐页的 _page_candidates。把每一页展开成
+    # 独立下载候选（单页作品没有该字段，保持原样），由 _download_candidates
+    # 逐页并发下载、逐页记录失败，任何一页失败都不会丢掉同帖其它页。
+    expanded_candidates: list[dict[str, Any]] = []
+    for candidate in metadata:
+        page_candidates = candidate.get("_page_candidates")
+        if isinstance(page_candidates, list) and page_candidates:
+            expanded_candidates.extend(
+                page for page in page_candidates if isinstance(page, dict)
+            )
+        else:
+            expanded_candidates.append(candidate)
+
     works, download_errors = _download_candidates(
-        client, metadata, artist_id, media_dir, "Pixiv", "pixiv", reporter
+        client, expanded_candidates, artist_id, media_dir, "Pixiv", "pixiv", reporter
     )
     errors.extend(download_errors)
     if metadata and not works and not errors:

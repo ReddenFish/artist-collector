@@ -200,7 +200,7 @@ def _artstation_value(raw: str) -> str:
         if host != "artstation.com" and not host.endswith(".artstation.com"):
             return ""
         segments = [urllib.parse.unquote(item) for item in parsed.path.split("/") if item]
-        if segments and segments[0].casefold() in ("users", "user"):
+        if segments and segments[0].casefold() in ("users", "user", "artists", "artist"):
             segments = segments[1:]
         if not segments:
             return ""

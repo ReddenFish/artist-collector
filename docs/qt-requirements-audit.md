@@ -1,4 +1,6 @@
-# Qt 桌面版需求矩阵独立审计（2026-12-19，最终版）
+# Qt 桌面版需求矩阵独立审计（2026-12-19，最终版；含第 12 轮最终复核）
+
+> **最新终态（14:45，Asia/Shanghai，第 12 轮独立复核）**：在真实 8788（PID **46964**、462 位、generated 12:12:45）与最终在盘源码上，**N01–N10 + N00 新矩阵 95/95 PASS、0 FAIL、0 errors、0 monitor flash、29 张 1440×900 截图**；隔离 8817 副本后端写路径 **17/17 PASS**（ArtStation 后端归一化、DSH manual 保护，真实 data 6 文件 sha256 前后一致）；owner 脚本 `tools/verify_new_round_qt.py --mode real` 独立复跑 **27/27 PASS**。**最终结论以本节下方 §13 为准**；§0–§12 为 10:05–12:02 的 task-21 历史审计正文（其 34 项旧矩阵/结论保留作对照，不再代表第 12 轮后的最新状态）。真实网络抓取、真实 Eagle 写、真实账号登录仍未执行（详见 §13.6）。
 
 > 审计任务：共享任务 **task-21**「Qt 需求矩阵独立审计（只读）：找未落地/回归/未验证项」。  
 > 审计人：`new-features-qa`（独立验收；未修改任何产品代码、真实 `data/**` 或真实 Eagle）。  
@@ -230,4 +232,84 @@
 
 ---
 
-*报告最终版生成/更新：2026-12-19 11:56（Asia/Shanghai）。历史初版 10:47/追记 10:57 已被本最终版取代；修复前证据保留在 `requirements-audit/` 根目录用于对照。真实 data 仍会随用户操作变化；所有数量为报告时点快照。*
+---
+
+## 13. 第 12 轮最终独立复核（14:20–14:50，N01–N10 新矩阵；最终口径）
+
+> 本节由 `new-features-qa` 在 Lead 14:16–14:43 的最终运行时指令下完成。**§13 取代 §0–§12 的旧 R01–R34 状态作为交付终版**；旧章节保留用于追溯 10:05–12:02 的修复历史与证据。行文中的编号均为检查 ID，逐项 `desc/detail` 在 `data/logs/_nfqa_qt_round26.json`。
+
+### 13.1 被测快照与边界
+
+- **真实服务（只读）**：`http://127.0.0.1:8788`，**PID 46964**（用户 14:21 重启后的最终进程），健康检查 `artists=462`，档案 `generated_at=2026-12-19 12:12:45`，scheduler alive；全程未重启/停止 8788、用户桌面、用户 Qt 进程（PID 46052）或 Chrome。
+- **被测源码 mtime（全部早于 14:43 最终运行，运行期间未再落盘）**：`qt_app/widgets/image_viewer.py` 12:51:19（126521 B，内嵌 viewer + 可见 prev/next）；`folder_rail.py` 12:51:02；`shell.py` 12:53:43；`artists_page.py` 12:54:20；`artist_dialog.py` 13:29:25（175373 B，含自由标签输入框/DSH 状态/逐平台抓取/全量保存/Eagle 关联）；`classify_dialog.py` 11:26:11；`app/server.py` 13:50:06；`app/crawler.py` 13:51:58；`app/dsh_classify.py` 13:00:25。
+- **独立运行方式**：`QT_QPA_PLATFORM=windows python -X utf8 data/logs/nfqa_audit_round26.py`（本审计独立脚本，自建 MainWindow，不附着用户 PID 46052；非 offscreen，实际 grab 1440×900）。JSON `data/logs/_nfqa_qt_round26.json`，stdout `_nfqa_qt_round26.stdout.log`，证据副本 `app/screenshots/qt/requirements-audit/round27/`。
+- **写边界**：脚本用 `RecApi` 拦截所有 `POST/PATCH/patch_artist`，并用 Fake 返回驱动成功/失败/回滚；`win.open_url` 打桩，未打开真实浏览器；真实 8788 仅只读 GET，**真实 data/Eagle 0 写**。真实后端写路径另在隔离副本 8817 实际执行（§13.3），不落真实 data。
+
+### 13.2 最终矩阵：独立 N01–N10 + N00 = 95/95 PASS（0 FAIL，0 errors，0 monitor flash，29 截图）
+
+| 领域 | 项数 | 通过 | 失败 | 覆盖与关键断言（逐项 ID 见 JSON） |
+|---|---:|---:|---:|---|
+| N01 主窗/嵌入式**详情 overlay** | 6 | 6 | 0 | N01-01..06：初始仅 MainWindow 顶层；系统标题栏保留；`show_artist` 后栈 `[ArtistDetailDialog]`、`overlay_active=True`、宿主内非独立顶层；全程 flash 监控 0；`← 返回画师列表` 后栈清空、仅主窗可见 |
+| N02 详情三栏 + 代表作在左 | 9 | 9 | 0 | N02-01..09：1440×900 left/mid/right 命中区域；`left_reps_host` 在 `dtLeftScroll` 内（6 张卡片，滚到后全可见）、右栏无代表作 host/卡片；中栏完整作品 18 条切作品视图；Eagle 只读 860 项+当前关联；无 Eagle 写调用；右栏保存/解除/删除可见；无横向溢出 |
+| N06 画廊/分类筛选 | 10 | 10 | 0 | N06-01..10：真实 462；`画师` tab canonical=插画师 → 365；`未分类` → 97；副标签 chips 单选点击 `人物插画` 后全部命中；搜索+副标签空态 `没有找到画师` + 说明 + `清除筛选` 复位 462；`已爬取` → 仅 2 位（`pixiv_126793148`、`pixiv_22334948`）；再点取消恢复 462 |
+| N04 爬虫目标/抓取/保存 | 16 | 16 | 0 | N04-01..16：8 平台目标行；Pixiv 数字→126793148；**ArtStation `/artists/zoe` → `zoe` 且访问 `https://www.artstation.com/zoe`**；无 handle `/artists` 标红且访问禁用；小红书无 token 标红禁开、强开 warn；8 平台有效目标 tooltip/URL 全对；逐平台抓取 POST `/api/crawler` 含 `platform=artstation`、`artist_id`、`sync_eagle`、完整 8 平台 targets；成功后其它平台编辑保留（xhs 带 token 未丢）；无效 xhs 全量拦截无 POST；全量保存 Fake `{artist_id,targets,sync_eagle}`（无 platform）+ 成功 toast/notice/running=False/dirty=False |
+| N05 Eagle 关联弹窗/绑定/解绑 | 14 | 14 | 0 | N05-01..14：真实只读 860 项、当前 `MXQEVO0194MDQ`、保存禁用/解绑可用；popup 可见含 860；搜索 `平面` 缩小且目标在；无结果不改选；清空恢复 860 仍原选；选新 id dirty/保存启用未发 API；保存 POST `/api/artists/pixiv_126793148/eagle-folder` body 恰 `{folder_id:<new>}`；Fake 成功 UI 切新 id/清 dirty/成功 toast；失败回滚原选择/禁保存/错 toast；解除 POST 同路径 `{folder_id:null}` + Fake 成功清空；最后只读核对真实 8788 仍原关联、`linked_count=3` |
+| N07 目标保存/失败回滚 | 6 | 6 | 0 | N07-01..06：访问走 `open_url`（不启真实浏览器）；ArtStation `/artists/zoe` 与带 `xsec_token` 小红书有效且访问 URL 正确；点 xhs 访问保留 token；全量 POST body `{artist_id,targets,sync_eagle}` 含 `artstation=zoe` 与 xhs URL；成功 toast/notice ok；Fake 抛错时错误 toast/notice 含 `保存/抓取失败：QA 模拟抓取失败`、busy 清除、running=False、按钮恢复 |
+| N08 分类编辑/DSH 只读 | 14 | 14 | 0 | N08-01..14：分类区单一自由文本 `dtTaxCustomEdit` 可见且可见 QLineEdit 数=1；初值 插画师/人物插画；换主分类 穿搭 dirty 且保存启用未发 API；输入 `QA验收标签` 添加为 chip；保存 PATCH `/api/artists/pixiv_126793148` body 仅 `main_tag`+`sub_tags`（不含 style_tags）；Fake 成功同步/清 dirty/成功 toast；再次修改+`QA回滚标签`；失败回滚至上版并显示错误且 toast error；`放弃更改` 不 PATCH 回 saved；真实 8788 只读核对 main=插画师/sub=人物插画/style=日系,原创,可爱 未被 Fake 写；DSH 按钮/未分类 97/已分类 365 / 462 done；打开嵌入 ClassifyDialog（栈顶、非独立顶层）；关闭清栈、清引用、仅主窗、无异常 |
+| N03 代表作内嵌查看器 | 9 | 9 | 0 | N03-01..09：左栏卡片→栈 `[d,v]` 2 项、6 张；首张 `01 / 06`、上一张禁用/下一张启用；下一张→ `02 / 06` 两启用；上一张→ `01 / 06` 上一禁用；连续到末 `06 / 06`、下一禁用；上一→ `05 / 06`；关闭回嵌详情栈 1；重开 Esc 关闭回详情；再关详情栈 0 仅主窗、1440×900 |
+| N09 查看器键盘导航 | 5 | 5 | 0 | N09-01..05：→ 第 2 张、← 第 1 张（应用级事件过滤器）；End 末张 `06 / 06` 下一禁用；Home 首张 `01 / 06` 上一禁用；Esc 关回到栈 1；关详情栈 0 仅主窗无残留 |
+| N10 爬虫作品查看器 | 5 | 5 | 0 | N10-01..05：Po2y 真实爬虫作品 18 条入中栏作品视图；点首条开 ImageViewer、items 为 18 条、栈 `[d,v]`、`01 / 18`；下一张→ `02 / 18` 两启用无错；关闭回详情栈 1 仅主窗；关详情栈 0 无残留 |
+| N00 全流程收尾 | 1 | 1 | 0 | N00-01：全程结束 overlay 栈空、仅 MainWindow 顶层可见、Python UI 栈无异常；最终 JSON `errors=[]`；flash 监控记录 0 |
+| **合计** | **95** | **95** | **0** | `generated_at=2026-12-19 14:45:10`，`platform=windows`，`mode=real+fake-writeback`；`screens=29`（实际 29 张全部 1440×900，均 `MainWindow` grab）；stdout PASS=95/FAIL=0/Traceback=0 |
+
+**关键交付复验点**
+
+- **代表作位置（G1）**：N02-02/03/04 在 13:29:25 最终 `artist_dialog.py` 真实窗口 1440×900 下通过；11:46 的 1440/960 旧证据保留在 `requirements-audit/audit_final_G1_*`，本轮新证据 `app/screenshots/qt/new-round/nfqa_n02_three_columns_left_reps_1440.png`。
+- **分类筛选（G2）**：N06-01..10 在最终 `artists_page.py`/`category_filter.py` 上通过，含 `已爬取 2` 与 `已爬取+无结果搜索` 空态。
+- **ArtStation `/artists/zoe`（G3）**：cate-frontend 13:51 客户端修复后，N04-04 显示 `zoe`、访问 URL `https://www.artstation.com/zoe`；无 handle `/artists` N04-06 拒绝；后端纯函数测试 B-A01..03 同为 `zoe` 且非法拒绝。
+- **DSH 终态 / manual 保护**：N08-12/13 只读真实 `/api/classify/status` 为 done（171/171），计数 `已分类 365 / 462 位`、`待分类：未分类 97 位 · 待补二级分类 0 位`；未触发任何 classify run/cancel。人工保护由隔离副本 PATCH 实测（§13.3）。
+- **自由标签/保存回滚**：N08-01..11 通过，PATCH 仅 `main_tag`+`sub_tags`，失败回滚到已保存版本。
+- **逐平台抓取/全量保存**：N04-11..16、N07-04..06 通过；`POST /api/crawler` 的 Fake 成功 `started=False`（不启动真实抓取）；任何真实网络抓取均未发生。
+- **Eagle 弹窗/绑定/解绑**：N05-01..14 通过；860 项列表为真实只读 GET；所有 bind/unbind 请求仅到 `RecApi` Fake，未到 8788、真实 Eagle 或真实 data。最终 `real_eagle_before={total:860, linked_count:3, orig_eagle:'MXQEVO0194MDQ'}`。
+
+### 13.3 隔离副本 8817 后端写路径：17/17 PASS（真实 data 未改）
+
+- **隔离方式**：复制 `data/curated/artists.json`、`folders.json`、`settings.json`、`following_inbox.json`、`eagle_state.json`、`classify_state.json` 到 `data/logs/_nfqa_qt_r27_iso/`（原 `data` 只读复制，媒体目录指向真实 `data/images` 只读；settings enabled=false、sync_eagle=false）；启动 `python -X utf8 app/server.py --data-dir data/logs/_nfqa_qt_r27_iso --media-dir data/images --port 8817 --no-scheduler`，隔离 health PID **21216**、`scheduler.enabled=false`、`artists=462`。测试完已停隔离进程并清理副本；证据保留在 `data/logs/_nfqa_qt_round26_backend_iso.json` 与 `round27/` 副本。
+- **真实 data 前后 hash 证明**：`_nfqa_qt_real_guard_before.json`（14:36:41 取）与 `_nfqa_qt_real_guard_after.json`（14:46:43 取）的 6 个文件 sha256 全部一致：`data/curated/artists.json e0d0a9a5160fee38…`（mtime 12:12:46）、`folders.json 3043198619e94be3…`、`settings.json 43ae5ba639176dcd…`、`following_inbox.json 3c63caae8b06f86c…`、`eagle_state.json edda26af97dabfad…`、`classify_state.json 87774163030c6b92…`；`changed=[]`。隔离副本 curated hash 则由 `e0d0a9a5160f…` 变为 `9a0ed770d50a…`，证明写只落在隔离副本。真实 8788 最终仍 PID 46964 / 462 位；真实 `pixiv_126793148` 只读仍 `main_tag=插画师`、`sub_tags=[人物插画]`、`classified_by=dsh`。
+- **B-A01..03（cate-backend 13:50 新代码纯函数）**：`https://www.artstation.com/artists/zoe`、`https://www.artstation.com/zoe`、带尾斜杠、裸 `zoe` → 均规范为 `zoe`；`/artists`、`/artists/` 仍抛 `ValueError: ArtStation 目标格式不正确…`；`https://x.com/i/user/12345` 仍被 Twitter 校验拒绝（`ValueError: Twitter/X 目标格式不正确…`）。
+- **B-M01..06（真实隔离 PATCH + DSH manual 保护）**：对隔离副本 `pixiv_126793148` 发送 `PATCH /api/artists/pixiv_126793148`，body `{"main_tag":"穿搭","sub_tags":["人物插画","QA验收标签"]}` → HTTP 200/`ok=True`；重新 GET 持久 `main_tag=穿搭`、`sub_tags=[人物插画,QA验收标签]`、**`classified_by=dsh → manual`**；`style_tags=['日系','原创','可爱']`、`classification` 元数据、`eagle_folder_id=MXQEVO0194MDQ`、`crawler_targets` 均保留。`_manual_lock_reason`：PATCH 前 `''`（干净 DSH 自动档不被锁）→ 后 `manual_source`；候选守卫另测干净自动档 `''`、改主标签 `main_tag_changed`、自定义子标签 `custom_subtags`、缺 classification 元数据 `missing_classification_metadata`。这些值都是非空锁，DSH 自动任务应跳过。
+- **B-R01..04 / B-H01..04**：真实 8788 health PID46964/alive/462 只读；隔离 health PID21216；隔离 `/api/categories` 462 / classified 365 / unclassified 97 / missing_subtags 0；隔离 `/api/eagle/folders` 860 项、linked_count 3；写前/写后 hash 与真实只读核对见上。
+
+### 13.4 owner 脚本 `tools/verify_new_round_qt.py --mode real` 复跑：27/27 PASS
+
+- 命令：`QT_QPA_PLATFORM=windows python -X utf8 tools/verify_new_round_qt.py --mode real`（只读真实 8788，默认 core N01/N03/N06）；结果 `generated_at=2026-12-19 14:46:22`：**27/27 PASS、0 FAIL、errors=0、15 screens**（N01 13/13、N03 8/8、N06 6/6）；证据 `app/screenshots/qt/new-round/verify.json`（本次复跑覆盖该文件；副本在 `requirements-audit/round27/verify.json`）、日志 `data/logs/_nfqa_qt_verify_owner_real.log`。其中 N06-05 空态同时覆盖 `已爬取+无结果搜索`，N06-06 清除恢复 462。该脚本仅 core 三组，不替代本审计 N02/N04/N05/N07/N08/N09/N10 的 95 项独立矩阵。
+
+### 13.5 本轮 QA 脚本假阴性（均已在 14:43–14:45 修脚本并重跑；非产品缺陷）
+
+- **N04-16**：最终 14:40 的 94/95 唯一失败是脚本误断言 `"targets" in d.artist`。真实 `/api/artists` 的 artist payload 只有 `crawler_targets`/`crawler_count`/`crawler_last`/`crawler_active`，没有 `targets`。detail 当时已显示 toast success、notice=ok、running=False、dirty=False、busy=[]、8 平台 `crawler_targets` 齐全；改为 `"crawler_targets" in d.artist` 后 **14:45:10 重跑 95/95**。`_busy`/`isVisible` 非 offscreen/模态残留误报。
+- **N04-09**：脚本最初把原始 URL `https://x.com/zoe` 直接传给 `target_url("twitter", …)`，但该 helper 需要先 `normalize_target("twitter", …)` 得到 handle `zoe`；修调用后 8 平台 tooltip/URL 断言全 PASS（非产品归一化问题，`edit.text()` 保留用户输入、tooltip 展示规范化 URL）。
+- 其他脚本侧修正：toast 捕获包装函数未赋给 `win.toast` 导致 N05/N07/N08 取空；`_state_mode` 是内部残留值、用户可见空态以 `_state_btn/title` hidden 为准；`cf.crawled_only` 是 bool 属性非方法；`%q` 改 `%r`；N07-02 的 `target_url("artstation", …)` 应传 normalize 后的 `zoe`；N08-13 计数实际文案为 `已分类 365 / 462 位`（非 171 字样）。均只改 `data/logs/nfqa_audit_round26.py`，未改产品。
+- 运行中脚本曾被早期版本（73→93→94/95）跑过，均为脚本自身迭代；**最终有效记录以 14:45:10 JSON 为准**。`N04-16` 与 `N04-09` 均不转为产品缺口，也无需 owner 动作。
+
+### 13.6 真实限制与未覆盖（不得被读作“已真实执行”）
+
+1. **真实写接口未调用**：真实 8788 仅只读 GET；`POST /api/crawler`（逐平台/全量保存）、`PATCH /api/artists/*`（分类）、`POST /api/artists/*/eagle-folder`（绑定/解绑）、分类保存、DSH 运行、Eagle sync/repair 全部只走 Fake/RecApi 拦截（N04/N05/N07/N08）或隔离副本（仅 PATCH 真实落盘在 8817 的副本）。未触发真实抓取、未开启真实浏览器、无真实账号登录。
+2. **真实 Eagle 写/同步未执行**：只读真实 860 项列表、linked_count=3；未 POST 到真实 Eagle，未在真实 data 写 eagle state/关联；N05 绑定/解绑仅 Fake 成功/失败/回滚，last real check 原关联未变。
+3. **DSH**：真实 DSH 运行是 10:55–11:10 用户/owner 已完成的 `20261219-105540-4048e3`（171/171，written=74，unclassified_kept=97），本轮只读其 done 状态与打开对话框，未重复运行；未验证长任务中取消、断网重试、again 运行。
+4. **用户真实桌面/Qt PID 46052**：本审计自建独立 MainWindow（QPA windows，grab 1440×900），不操作、不关闭用户 Qt 进程/桌面；若用户同时使用真实窗口，截图与真实窗口可能重叠，但 `visibleTop` 只统计本进程 own 顶层，未发现额外自己的弹窗顶层/flash（monitor=0）。未在 960/2560 真实三栏重拍本轮（N02 仅 1440×900 新拍；960 旧证据见 §G1）。
+5. **真实网络/外部站点/视频**：未访问外链、未登录 Pixiv/X/微博/ArtStation/小红书；未启动真实爬虫网络；未复测 `.webm/.mp4` 原生/回退、GIF 性能、exe 打包、旧 Web 端与 Chrome 扩展、手机 390；这些沿用历史报告边界或超本轮范围。真实账号登录、真实 Eagle 写、真实网络抓取、真实 DSH 运行均**未由第 12 轮独立验收执行**。
+6. **数据动态**：真实库 462 位、365 classified / 97 unclassified、2 位有爬虫作品、Eagle 860/linked 3、following 218 等是该时点快照；真实 data 会被真实用户/调度改变（本审计只读证明自己未写，不保证用户/其他进程不写）。真实历史 hash 仅在 14:36:41–14:46:43 窗口内 6 文件一致。
+
+### 13.7 本轮证据清单
+
+- **连续 JSON（权威原始）**：`data/logs/_nfqa_qt_round26.json`（95 项，14:45:10，含 29 `screens`、`real_eagle_before`、`toast_calls_last`、`notes`）、`data/logs/_nfqa_qt_round26.stdout.log`；`data/logs/_nfqa_qt_round26_backend_iso.json`（17 项，14:43:48）、`_nfqa_qt_backend_iso.stdout.log`；`data/logs/_nfqa_qt_real_guard_before.json` / `_nfqa_qt_real_guard_after.json`；`data/logs/_nfqa_qt_verify_owner_real.log`；`app/screenshots/qt/new-round/verify.json`（owner 27/27，14:46:22）。
+- **脚本**：`data/logs/nfqa_audit_round26.py`（本审计独立 95 项；不是 `tools/` 下 owner 脚本）、`data/logs/_nfqa_qt_backend_iso.py`（17 项隔离探针）。
+- **截图（29 张本审计 `nfqa_*.png`，均在 `app/screenshots/qt/new-round/`；副本在 `app/screenshots/qt/requirements-audit/round27/`）**：N01 `nfqa_n01_detail_embedded_1440.png`、`_back_to_artists_1440.png`；N02 `nfqa_n02_three_columns_left_reps_1440.png`；N06 四张（`category_illustrator`、`category_empty_state`、`crawled_only…` 等）；N04 `target_errors`、`platform_crawl_fake`、`full_invalid`、`full_save_fake`；N05 `eagle_real_popup`、`eagle_search`、`eagle_selected_dirty`、`eagle_bound_fake`、`eagle_error_rollback`、`eagle_unbound_fake`；N07 `targets_saved_fake`、`targets_error_fake`；N08 `taxonomy_dirty`、`taxonomy_saved_fake`、`taxonomy_error_rollback`、`dsh_dialog_done`、`after_dsh_closed`；N03/N09/N10 共 8 张（`viewer_first/next/last`、`keyboard_home`、`viewer_crawler_work/next` 等）；完整文件名与 mtime/size 见 JSON `screens` 数组。
+- **`verify_new_round_qt.py` 15 张 owner 截图**：`app/screenshots/qt/new-round/n01_*.png`、`n03_*.png`、`n06_*.png`（本轮复跑写入，历史 owner 文件同名覆盖；不属本审计 29 张独立证据）。
+- **上一轮（10:05–12:02）证据**保留在 `app/screenshots/qt/requirements-audit/`（`audit_final_G1_*`、`probe_final_review.json` 等），未删除。
+
+### 13.8 结论
+
+**第 12 轮最终独立复核通过：N01–N10 + N00 = 95/95 PASS，0 FAIL，0 errors，0 monitor flash；隔离后端写路径 17/17 PASS；owner core 脚本 27/27 PASS；真实 data/Eagle 未被本审计写入；开放 P0/P1 = 0。** 无需再派单修复本轮问题；仅保留 §13.6 的真实边界与未覆盖项。此前历史轮发现的 G1/G2/G3/DSH manual 保护等均已在本轮最终源码上由独立检查通过；本轮无新增产品缺陷（N04 两处失败纯属 QA 断言，已重跑转绿）。
+
+*报告最终版生成/更新：2026-12-19 11:56（Asia/Shanghai）。历史初版 10:47/追记 10:57 已被本最终版取代；**第 12 轮最终复核追记于 2026-12-19 14:50**；§0–§12 为 task-21 历史正文，最新口径见 §13。修复前证据保留在 `requirements-audit/` 根目录用于对照。真实 data 仍会随用户操作变化；所有数量为报告时点快照。*

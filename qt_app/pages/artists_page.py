@@ -1209,6 +1209,38 @@ class ArtistsPage(BasePage):
         # 对话框到达终态后会发 dataChanged：立即轮询一次，统一走刷新/通知逻辑。
         self._poll_dsh_status()
 
+    def _on_dsh_embedded_closed(self, dlg=None, *_args) -> None:
+        """内嵌 DSH 面板关闭（Esc/关闭按钮/overlay 关闭）后的清理与状态刷新。"""
+        cur = getattr(self, "_dsh_dialog", None)
+        if cur is None:
+            return
+        if dlg is not None and cur is not dlg:
+            return
+        self._dsh_dialog = None
+        target = dlg or cur
+        # 先标记面板关闭并停掉内部轮询，避免仍在队列里的异步回调访问已删除对象。
+        try:
+            shutdown = getattr(target, "_shutdown", None)
+            if callable(shutdown):
+                shutdown()
+            else:
+                target._closed = True
+        except Exception:
+            pass
+        try:
+            target.deleteLater()
+        except Exception:
+            pass
+        try:
+            if self.isVisible():
+                self._start_dsh_poll()
+        except RuntimeError:
+            pass
+        try:
+            self._poll_dsh_status()
+        except RuntimeError:
+            pass
+
     def _open_dsh_classify(self) -> None:
         if self._dsh_is_dialog_open():
             return
@@ -1224,25 +1256,51 @@ class ArtistsPage(BasePage):
         except Exception:
             pass
         self._dsh_dialog = dlg
+        embedded = False
         try:
             # 打开前刷新一次入口状态；面板本身只读加载，不启动任务。
             self._poll_dsh_status()
+            embed = getattr(self.shell, "open_embedded", None)
+            if callable(embed):
+                # 主窗内嵌：不阻塞、不 exec_ 新顶层窗；关闭清理交给 finished/closed。
+                embedded = True
+                def _on_closed(*_args, d=dlg):
+                    self._on_dsh_embedded_closed(d)
+                try:
+                    embed(dlg, fill=False, on_closed=_on_closed)
+                except TypeError:
+                    # 兼容旧/简化 shell.open_embedded（无 on_closed 参数）：自行接终态信号。
+                    for sig_name in ("finished", "closed"):
+                        try:
+                            sig = getattr(dlg, sig_name, None)
+                            if sig is not None and hasattr(sig, "connect"):
+                                sig.connect(_on_closed)
+                        except Exception:
+                            pass
+                    try:
+                        embed(dlg, fill=False)
+                    except TypeError:
+                        embed(dlg)
+                return
             dlg.exec_()
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             self.shell.toast("打开 DSH 自动分类面板失败：%s" % exc, "error")
+            if embedded:
+                self._on_dsh_embedded_closed(dlg)
         finally:
-            self._dsh_dialog = None
-            try:
-                dlg.deleteLater()
-            except Exception:
-                pass
-            try:
-                if self.isVisible():
-                    self._start_dsh_poll()
-            except RuntimeError:
-                pass
-            self._poll_dsh_status()
+            if not embedded:
+                self._dsh_dialog = None
+                try:
+                    dlg.deleteLater()
+                except Exception:
+                    pass
+                try:
+                    if self.isVisible():
+                        self._start_dsh_poll()
+                except RuntimeError:
+                    pass
+                self._poll_dsh_status()
 
 
 __all__ = ["ArtistsPage"]

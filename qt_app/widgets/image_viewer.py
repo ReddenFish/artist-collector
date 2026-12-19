@@ -1,12 +1,17 @@
 """原生图片查看器：大图浏览、缩放平移、复制与底部鸟瞰图。
 
-``ImageViewerDialog(shell, items, index=0)`` 是一个独立、自包含的模态 QDialog：
+``ImageViewerDialog(shell, items, index=0)`` 是一个独立、自包含的模态 QDialog；
+也可以用 ``ImageViewerDialog(shell, items, index, embedded=True, parent=host)``（或
+构造后调用 ``prepare_embedded(host)``）作为已有窗口里的子控件显示：不创建顶层窗口、
+不进入模态循环，由 host 的布局撑满，关闭时仍走 ``reject() -> done() -> _shutdown()`` 并发
+``closed`` 信号（与 QDialog 的 ``finished`` 一样只发一次）。
 
 * 本地原图优先（``shell.images.local_path``），缺失时回退 ``shell.images.url_for`` 下载；
 * 解码、EXIF 旋转与首次缩放全部在后台线程完成，界面线程只做 QPixmap 转换与绘制；
 * 滚轮以鼠标位置为中心缩放，放大后可拖动平移，双击在适应窗口与 1:1 间切换；
 * “复制图片”把原始分辨率 QImage（拿不到时用当前缩放结果）写入系统剪贴板；
 * 底部“鸟瞰图”使用 ``shell.images.pixmap(..., 80, 80, cb, owner=self)`` 懒加载。
+* 舞台左右两侧浮动“上一张 / 下一张”按钮，边界时禁用，与键盘 ←/→ 共用 go_prev/go_next。
 
 本模块不依赖页面/状态结构，只使用 ``shell.images``、``shell.toast``、
 ``shell.open_url`` 与（若存在）``shell.run_async``。
@@ -1553,22 +1558,61 @@ QPushButton#viewerVideoRetry:hover, QPushButton#viewerVideoPost:hover {
 }
 QPushButton#viewerVideoRetry:pressed, QPushButton#viewerVideoPost:pressed { background: #1f2732; }
 QPushButton#viewerVideoRetry:focus, QPushButton#viewerVideoPost:focus { border-color: #5b9cff; }
+QPushButton#viewerPrev, QPushButton#viewerNext {
+    background: #20242b; color: #eef1f5; border: 1px solid #3b4350;
+    border-radius: 9px; padding: 0 14px; font-size: 12px; font-weight: 600;
+}
+QPushButton#viewerPrev:hover, QPushButton#viewerNext:hover {
+    background: #2a303a; border-color: #5b9cff; color: #ffffff;
+}
+QPushButton#viewerPrev:pressed, QPushButton#viewerNext:pressed { background: #1c2027; border-color: #4a5566; }
+QPushButton#viewerPrev:focus, QPushButton#viewerNext:focus { border-color: #5b9cff; }
+QPushButton#viewerPrev:disabled, QPushButton#viewerNext:disabled {
+    background: #191c21; color: #626b79; border-color: #2b313a;
+}
 """
 
 
 class _ImageViewerDialogImpl(QDialog):
-    pass
+    """QDialog subclass kept thin so the public class can be introspected easily."""
+
+    #: emitted exactly once when this viewer has fully shut down (close button,
+    #: Esc, ``close_viewer()``, ``close()``, embedded host hide, or empty exec_).
+    closed = pyqtSignal()
 
 
 class ImageViewerDialog(_ImageViewerDialogImpl):
-    """Modal full-image viewer with copy, zoom/pan and a lazy thumbnail strip."""
+    """Full-image viewer with copy, zoom/pan, nav buttons and a lazy thumbnail strip.
 
-    def __init__(self, shell, items, index: int = 0):
-        parent = shell if isinstance(shell, QWidget) else None
-        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    Two display modes are supported:
+
+    * **standalone** (default): a top-level modal QDialog, shown with
+      ``exec_()`` (old behavior) or ``show()`` (used by the legacy offscreen probes).
+    * **embedded**: pass ``embedded=True`` together with ``parent=host`` (or call
+      ``prepare_embedded(host)`` after construction); the dialog is re-flagged as
+      a plain child widget and filled by the host layout. No modal loop is allowed.
+    """
+
+    def __init__(self, shell, items, index: int = 0, embedded: bool = False, parent=None):
+        self._embedded = bool(embedded)
+        base_parent = parent if isinstance(parent, QWidget) else None
+        if base_parent is None and isinstance(shell, QWidget):
+            base_parent = shell
+        if self._embedded:
+            # QDialog.__init__(..., Qt.Widget) still forces Dialog window flags
+            # in Qt5, so re-flag explicitly as a non-window child below.
+            super().__init__(base_parent, Qt.Widget)
+            self.setWindowFlags(Qt.Widget)
+            self.setModal(False)
+            self.setWindowModality(Qt.NonModal)
+        else:
+            super().__init__(base_parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+            self.setModal(True)
+            self.setWindowModality(Qt.ApplicationModal)
         self._shell = shell
         self._items: list[dict] = [dict(it) if isinstance(it, dict) else {} for it in (items or [])]
         self._closed = False
+        self._in_exec = False
         self._empty = False
 
         # loader state
@@ -1608,8 +1652,6 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         # Keep the top-level window opaque: labels and ghost buttons with
         # transparent backgrounds render glyphs incorrectly on translucent
         # top-level windows in Qt5 (notably on Windows/offscreen).
-        self.setModal(True)
-        self.setWindowModality(Qt.ApplicationModal)
         self.setMinimumSize(900, 580)
         self.setStyleSheet(_DIALOG_QSS)
 
@@ -1623,7 +1665,8 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         self._toast_timer.timeout.connect(self._toast_label.hide)
 
         self._build_ui()
-        self._apply_initial_geometry()
+        if not self._embedded:
+            self._apply_initial_geometry()
 
         self._empty = len(self._items) == 0 or not any(self._has_ref(i) for i in range(len(self._items)))
         start = int(index) if isinstance(index, (int, float)) else 0
@@ -1631,6 +1674,7 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
 
         if self._empty:
             self._stage.show_empty("没有可查看的图片")
+            self._update_nav_buttons()
             return
 
         # create (not load) all thumbnail tiles; lazy callbacks start after show
@@ -1796,11 +1840,61 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         cap.addWidget(self._strip_title)
         cap.addWidget(self._strip_hint)
         cap.addStretch(1)
+        # Visible prev/next pills sit on the right of the thumbnail caption row.
+        # Keeping them in this layout (instead of over the image) guarantees they
+        # never cover the picture or the header's close button at 1440/960 widths.
+        self._prev_btn = self._nav_btn("‹ 上一张", "viewerPrev", "上一张 (←)", self._bottom)
+        self._next_btn = self._nav_btn("下一张 ›", "viewerNext", "下一张 (→)", self._bottom)
+        self._prev_btn.clicked.connect(self._on_prev_clicked)
+        self._next_btn.clicked.connect(self._on_next_clicked)
+        self._prev_btn.setEnabled(False)
+        self._next_btn.setEnabled(False)
+        cap.addWidget(self._prev_btn, 0, Qt.AlignVCenter)
+        cap.addWidget(self._next_btn, 0, Qt.AlignVCenter)
         bl.addLayout(cap)
         self._strip = _ThumbStrip(self._bottom)
         self._strip.setFixedHeight(100)
         bl.addWidget(self._strip)
         root.addWidget(self._bottom, 0)
+
+    def _nav_btn(self, text: str, name: str, tip: str, parent) -> QPushButton:
+        b = QPushButton(text, parent)
+        b.setObjectName(name)
+        b.setFixedHeight(34)
+        b.setMinimumWidth(92)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setAutoDefault(False)
+        b.setDefault(False)
+        b.setToolTip(tip)
+        b.setAccessibleName(text)
+        b.setAccessibleDescription(tip)
+        b.setFocusPolicy(Qt.TabFocus)
+        b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        return b
+
+    def _on_prev_clicked(self) -> None:
+        self.go_prev()
+        self._keep_focus_inside()
+
+    def _on_next_clicked(self) -> None:
+        self.go_next()
+        self._keep_focus_inside()
+
+    def _keep_focus_inside(self) -> None:
+        # If the clicked button just became disabled at a boundary, Qt may move
+        # keyboard focus out of an embedded viewer; pull it back to the stage.
+        if self._closed or not self.isVisible():
+            return
+        try:
+            fw = QApplication.focusWidget()
+            inside = fw is self or (fw is not None and self.isAncestorOf(fw))
+            if not inside:
+                if self.is_video_current() and self._video_panel.isVisible():
+                    self._video_panel.setFocus(Qt.OtherFocusReason)
+                else:
+                    self._stage.setFocus(Qt.OtherFocusReason)
+        except Exception:
+            pass
 
     def _make_header_btn(self, text: str, name: str, tip: str) -> QPushButton:
         b = QPushButton(text, self._header)
@@ -1820,6 +1914,8 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         return b
 
     def _apply_initial_geometry(self) -> None:
+        if self._embedded:
+            return
         app = QApplication.instance()
         screen = None
         try:
@@ -1968,6 +2064,23 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         if self._index > 0:
             self.go_to(self._index - 1, source="keyboard")
 
+    def _update_nav_buttons(self) -> None:
+        """Enable/disable the floating nav buttons with the same bounds as ←/→."""
+        if not hasattr(self, "_prev_btn") or not hasattr(self, "_next_btn"):
+            return
+        try:
+            n = len(self._items)
+            can_prev = n > 1 and self._index > 0
+            can_next = n > 1 and self._index < n - 1
+            self._prev_btn.setEnabled(can_prev)
+            self._next_btn.setEnabled(can_next)
+            self._prev_btn.setToolTip("上一张 (←)" if can_prev else "已经是第一张")
+            self._next_btn.setToolTip("下一张 (→)" if can_next else "已经是最后一张")
+            self._prev_btn.setAccessibleDescription(self._prev_btn.toolTip())
+            self._next_btn.setAccessibleDescription(self._next_btn.toolTip())
+        except Exception:
+            pass
+
     def zoom_in(self) -> None:
         self._stage.zoom_by(1.25)
 
@@ -2032,6 +2145,7 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         if self.is_video_item(idx):
             self._copy_image_btn.setEnabled(False)
             self._copy_image_btn.setToolTip("视频作品不支持复制静态图片；可复制原图链接或打开原帖")
+        self._update_nav_buttons()
 
     def _update_thumb_active(self) -> None:
         for i, tile in enumerate(self._thumbs):
@@ -2952,7 +3066,42 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------- lifecycle
+    def is_embedded(self) -> bool:
+        """True when this viewer is a child widget inside host.overlay_host()."""
+        return bool(getattr(self, "_embedded", False))
+
+    def prepare_embedded(self, parent=None) -> "ImageViewerDialog":
+        """Turn a just-constructed dialog into an embedded child widget.
+
+        Equivalent to passing ``embedded=True, parent=host`` to the constructor
+        (except that this can be called afterwards, before the first show()).
+        Must be called before exec_()/show(); the host is expected to add this
+        widget to its overlay layout and call show().
+        """
+        if self._in_exec or self.isVisible():
+            raise RuntimeError("prepare_embedded() must be called before the viewer is shown")
+        if isinstance(parent, QWidget):
+            self.setParent(parent)
+        self._embedded = True
+        # QDialog ctor forces Dialog window flags; clear them completely so this
+        # becomes a normal child widget that never opens an OS window.
+        self.setWindowFlags(Qt.Widget)
+        self.setModal(False)
+        self.setWindowModality(Qt.NonModal)
+        self.setMinimumSize(900, 580)
+        return self
+
     def showEvent(self, ev) -> None:
+        # An embedded viewer may be shown again after its parent window was
+        # hidden/restored (that hide is not a close); make sure flags are still
+        # those of a plain child and restore the app-wide key filter.
+        if self._embedded and (self.isWindow() or int(self.windowType()) != 0):
+            try:
+                self.setWindowFlags(Qt.Widget)
+                self.setModal(False)
+                self.setWindowModality(Qt.NonModal)
+            except Exception:
+                pass
         super().showEvent(ev)
         app = QApplication.instance()
         if app is not None:
@@ -3012,6 +3161,21 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
             self._leave_video(force=True)
         except Exception:
             traceback.print_exc()
+        # Tell the shell/embedding host that this viewer is fully shut down.
+        # _closed is set before any cleanup, so this signal is emitted once even
+        # if done() and closeEvent() both fire for the same close.
+        try:
+            self.closed.emit()
+        except Exception:
+            traceback.print_exc()
+
+    def hideEvent(self, ev) -> None:
+        # A plain hide() is NOT a close: an overlay host may temporarily hide
+        # the viewer while stacking another layer and show it again afterwards.
+        # Only the explicit close paths (reject/done/closeEvent/close_viewer)
+        # shut down media, jobs and timers, so hide()/show() round-trips keep
+        # the loaded image and band positions intact.
+        super().hideEvent(ev)
 
     def done(self, r: int) -> None:
         self._shutdown()
@@ -3022,6 +3186,10 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         super().closeEvent(ev)
 
     def exec_(self) -> int:
+        if self._embedded:
+            raise RuntimeError(
+                "ImageViewerDialog(embedded=True) 不能调用 exec_()；请通过 host 布局 show()"
+            )
         if self._empty or not self._items:
             self._shutdown()
             shell = self._shell
@@ -3031,4 +3199,8 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
                 except Exception:
                     pass
             return QDialog.Rejected
-        return super().exec_()
+        self._in_exec = True
+        try:
+            return super().exec_()
+        finally:
+            self._in_exec = False

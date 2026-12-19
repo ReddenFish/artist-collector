@@ -94,6 +94,9 @@ class MainWindow(QMainWindow):
         self._current_key = ""
         self._status_text = "连接本地服务…"
         self._meta_loaded = False
+        self._overlay_stack: list[QWidget] = []
+        self._overlay_meta: dict[QWidget, dict] = {}
+        self._overlay_closing_all = False
 
         self.setWindowTitle("画师收集器")
         icon_path = Path(__file__).resolve().parent.parent / "app" / "assets" / "artist.ico"
@@ -121,6 +124,15 @@ class MainWindow(QMainWindow):
         self.stack.setObjectName("pageStack")
         bl.addWidget(self.stack)
         vbox.addWidget(body, 1)
+
+        # 单窗口覆盖层：详情、图片查看器、分类面板都嵌在主窗内，不再各自弹顶层窗。
+        # 放在 body 之后创建、位于 Toast 之前，Toast 仍可通过 raise_() 显示在最上层。
+        host = QWidget(root)
+        host.setObjectName("overlayHost")
+        host.setAttribute(Qt.WA_StyledBackground, True)
+        host.setStyleSheet(f"QWidget#overlayHost {{ background: {C['bg']}; }}")
+        host.hide()
+        self._overlay_host = host
 
         self._toast = Toast(root)
 
@@ -347,12 +359,14 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
+        self._sync_overlay_geometry()
         try:
             self._toast._reposition()
         except Exception:
             pass
 
     def closeEvent(self, ev):
+        self._shutdown_overlays()
         try:
             QSettings("ArtistCollector", "QtApp").setValue("window/geometry", self.saveGeometry())
         except Exception:
@@ -363,38 +377,167 @@ class MainWindow(QMainWindow):
             pass
         super().closeEvent(ev)
 
-    # -- shared dialogs ------------------------------------------------------
-    def open_viewer(self, items, index: int = 0) -> None:
-        """打开图片查看器（支持复制、缩放平移、底部鸟瞰图）。"""
-        try:
-            from .widgets.image_viewer import ImageViewerDialog
-        except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            self.toast("图片查看器尚未就绪：%s" % exc, "error")
-            return
-        try:
-            dlg = ImageViewerDialog(self, list(items or []), int(index))
-            dlg.exec_()
-        except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            self.toast("打开图片查看器失败：%s" % exc, "error")
+    # -- embedded overlays (single-window) ----------------------------------
+    def overlay_host(self) -> QWidget | None:
+        """返回主窗内的覆盖层宿主控件；子对话框应嵌入它而不是成为顶层窗口。"""
+        return self._overlay_host
 
-    def show_artist(self, artist_id: str, artist: dict | None = None) -> None:
-        """打开画师详情（三栏原生化）。"""
-        try:
-            from .widgets.artist_dialog import ArtistDetailDialog
-        except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            self.toast("画师详情页尚未就绪：%s" % exc, "error")
+    @property
+    def overlay_active(self) -> bool:
+        return bool(self._overlay_stack)
+
+    def _sync_overlay_geometry(self) -> None:
+        host = self._overlay_host
+        root = self.centralWidget()
+        if host is None or root is None:
             return
         try:
-            dlg = ArtistDetailDialog(self, artist_id, artist=artist)
-            dlg.exec_()
-        except Exception as exc:  # noqa: BLE001
+            host.setGeometry(root.rect())
+            if self._overlay_stack:
+                self._layout_overlays()
+        except Exception:
             traceback.print_exc()
-            self.toast("打开画师详情失败：%s" % exc, "error")
+
+    def _layout_overlays(self) -> None:
+        host = self._overlay_host
+        if host is None:
             return
-        # 关闭后轻量刷新当前页面（收藏/置顶/目录/删除可能变化）
+        hw, hh = max(1, host.width()), max(1, host.height())
+        for widget in list(self._overlay_stack):
+            meta = self._overlay_meta.get(widget) or {}
+            try:
+                if meta.get("fill", True):
+                    widget.setGeometry(0, 0, hw, hh)
+                    continue
+                # 居中小面板（如 DSH 分类面板）：保持构造尺寸，超出宿主时收窄。
+                want_w = max(1, int(widget.width() or 0))
+                want_h = max(1, int(widget.height() or 0))
+                min_w = max(1, int(widget.minimumWidth() or 0))
+                min_h = max(1, int(widget.minimumHeight() or 0))
+                ww = max(min_w, min(want_w, max(min_w, hw - 48)))
+                wh = max(min_h, min(want_h, max(min_h, hh - 48)))
+                widget.setGeometry((hw - ww) // 2, (hh - wh) // 2, ww, wh)
+            except Exception:
+                traceback.print_exc()
+
+    @staticmethod
+    def _overlay_alive(widget) -> bool:
+        if widget is None:
+            return False
+        try:
+            import sip
+            return not sip.isdeleted(widget)
+        except Exception:
+            return True
+
+    def _focus_overlay(self, widget) -> None:
+        if not self._overlay_alive(widget):
+            return
+        try:
+            if widget.isVisible():
+                widget.setFocus(Qt.OtherFocusReason)
+        except Exception:
+            pass
+
+    def _prepare_embedded(self, dialog: QWidget) -> None:
+        host = self._overlay_host
+        if host is None:
+            raise RuntimeError("覆盖层尚未初始化")
+        # 顺序很重要：先挂到 host，再清掉 Dialog/Frameless 等顶层 flags，避免先出现
+        # 一个顶层窗口。此时控件尚未 show()，用户不会看到任何闪现的小窗。
+        # 已经是 host 的非顶层子控件（例如 viewer 以 embedded=True, parent=host 构造）
+        # 时不要再 setParent/setWindowFlags，避免无谓的平台事件与 offscreen 警告。
+        if dialog.parent() is not host:
+            dialog.setParent(host)
+        if dialog.isWindow() or int(dialog.windowType()) != 0:
+            dialog.setWindowFlags(Qt.Widget)
+        try:
+            dialog.setModal(False)
+            dialog.setWindowModality(Qt.NonModal)
+        except Exception:
+            pass
+        try:
+            dialog.setAttribute(Qt.WA_StyledBackground, True)
+        except Exception:
+            pass
+
+    def open_embedded(self, dialog: QWidget, fill: bool = True, on_closed=None,
+                      refresh_on_close: bool = False):
+        """在主窗覆盖层中显示一个 QDialog/QWidget，而不是打开新的顶层窗口。
+
+        - fill=True：铺满主窗内容区（画师详情、图片查看器）。
+        - fill=False：居中显示（如 DSH 分类面板），保留构造时尺寸并随宿主缩放收窄。
+        - 关闭（back/Esc/×/删除后 accept 等，最终走 QDialog.done/reject/accept）后
+          自动出栈；若下面还有覆盖层（典型：详情上打开查看器），关闭查看器即返回详情。
+        - 保留 `push_overlay` 别名与 `on_closed` 回调，供页面/面板按需清理自身引用。
+        """
+        host = self._overlay_host
+        if host is None:
+            raise RuntimeError("覆盖层尚未初始化")
+        if dialog is None:
+            raise ValueError("dialog 不能为空")
+        if dialog in self._overlay_stack:
+            try:
+                dialog.show()
+                dialog.raise_()
+            except Exception:
+                pass
+            return dialog
+        self._prepare_embedded(dialog)
+        self._overlay_meta[dialog] = {
+            "fill": bool(fill),
+            "on_closed": on_closed,
+            "refresh_on_close": bool(refresh_on_close),
+        }
+
+        def _finished(_result=0, w=dialog):
+            self._on_overlay_closed(w)
+
+        def _closed(*_args, w=dialog):
+            self._on_overlay_closed(w)
+
+        try:
+            dialog.finished.connect(_finished)
+        except Exception:
+            pass
+        closed_sig = getattr(dialog, "closed", None)
+        if closed_sig is not None and hasattr(closed_sig, "connect"):
+            try:
+                closed_sig.connect(_closed)
+            except Exception:
+                pass
+
+        if self._overlay_stack:
+            try:
+                self._overlay_stack[-1].hide()
+            except Exception:
+                pass
+        self._overlay_stack.append(dialog)
+        self._sync_overlay_geometry()
+        host.show()
+        host.raise_()
+        try:
+            dialog.show()
+            dialog.raise_()
+        except Exception:
+            traceback.print_exc()
+        if self._toast.isVisible():
+            try:
+                self._toast.raise_()
+            except Exception:
+                pass
+        QTimer.singleShot(0, lambda w=dialog: self._focus_overlay(w))
+        return dialog
+
+    def push_overlay(self, dialog: QWidget, fill: bool = True, on_closed=None,
+                     refresh_on_close: bool = False):
+        """`open_embedded` 的别名，供页面与面板统一调用。"""
+        return self.open_embedded(dialog, fill=fill, on_closed=on_closed,
+                                  refresh_on_close=refresh_on_close)
+
+    def _refresh_after_overlay(self) -> None:
+        if self._overlay_closing_all:
+            return
         page = self.current_page()
         if page is not None and hasattr(page, "refresh"):
             try:
@@ -402,6 +545,131 @@ class MainWindow(QMainWindow):
             except Exception:
                 traceback.print_exc()
         self.refresh_meta()
+
+    def _on_overlay_closed(self, widget: QWidget) -> None:
+        if widget is None:
+            return
+        if widget not in self._overlay_stack:
+            return
+        was_top = self._overlay_stack[-1] is widget
+        try:
+            self._overlay_stack.remove(widget)
+        except ValueError:
+            return
+        meta = self._overlay_meta.pop(widget, None) or {}
+        try:
+            widget.hide()
+        except Exception:
+            pass
+        try:
+            widget.deleteLater()
+        except Exception:
+            pass
+        if was_top and self._overlay_stack:
+            prev = self._overlay_stack[-1]
+            try:
+                prev.show()
+                prev.raise_()
+                self._layout_overlays()
+            except Exception:
+                traceback.print_exc()
+            QTimer.singleShot(0, lambda w=prev: self._focus_overlay(w))
+        elif was_top:
+            if self._overlay_host is not None:
+                try:
+                    self._overlay_host.hide()
+                except Exception:
+                    pass
+            if meta.get("refresh_on_close"):
+                self._refresh_after_overlay()
+        callback = meta.get("on_closed")
+        if callable(callback):
+            try:
+                callback()
+            except Exception:
+                traceback.print_exc()
+
+    def _shutdown_overlays(self) -> None:
+        """主窗关闭时安全释放嵌入的查看器/详情/面板（视频播放器、定时器等）。"""
+        self._overlay_closing_all = True
+        try:
+            for widget in list(self._overlay_stack):
+                if widget not in self._overlay_stack:
+                    continue
+                try:
+                    widget.close()
+                except Exception:
+                    pass
+            for widget in list(self._overlay_stack):
+                try:
+                    self._overlay_stack.remove(widget)
+                    self._overlay_meta.pop(widget, None)
+                    widget.hide()
+                    widget.deleteLater()
+                except Exception:
+                    pass
+            self._overlay_stack.clear()
+            self._overlay_meta.clear()
+            if self._overlay_host is not None:
+                self._overlay_host.hide()
+        finally:
+            self._overlay_closing_all = False
+
+    # -- shared dialogs (embedded in the main window) -------------------------
+    def open_viewer(self, items, index: int = 0) -> None:
+        """在主窗内嵌打开图片查看器（支持复制、缩放平移、底部鸟瞰图、上下切换）。"""
+        item_list = list(items or [])
+        if not item_list:
+            self.toast("该作品没有可显示的图片。", "warn")
+            return
+        try:
+            from .widgets.image_viewer import ImageViewerDialog
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self.toast("图片查看器尚未就绪：%s" % exc, "error")
+            return
+        try:
+            host = self.overlay_host()
+            dlg = None
+            try:
+                dlg = ImageViewerDialog(self, item_list, int(index), embedded=True, parent=host)
+            except TypeError:
+                # 兼容尚未接受 embedded 参数的查看器：构造后由 shell 统一嵌入。
+                dlg = ImageViewerDialog(self, item_list, int(index))
+                prep = getattr(dlg, "prepare_embedded", None)
+                if callable(prep):
+                    try:
+                        prep(host)
+                    except TypeError:
+                        prep()
+            self.open_embedded(dlg, fill=True, refresh_on_close=False)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self.toast("打开图片查看器失败：%s" % exc, "error")
+
+    def show_artist(self, artist_id: str, artist: dict | None = None) -> None:
+        """在主窗内嵌打开画师详情（三栏原生化），关闭后刷新列表与顶栏角标。"""
+        try:
+            from .widgets.artist_dialog import ArtistDetailDialog
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self.toast("画师详情页尚未就绪：%s" % exc, "error")
+            return
+        try:
+            # 若当前顶层正是另一份详情（例如键盘/脚本连续触发），先正常关闭它，
+            # 避免详情嵌套在详情上；查看器叠在详情上时则允许继续压栈。
+            if self._overlay_stack:
+                top = self._overlay_stack[-1]
+                try:
+                    if top.objectName() == "artistDetailDialog":
+                        top.reject()
+                except Exception:
+                    pass
+            dlg = ArtistDetailDialog(self, artist_id, artist=artist)
+            self.open_embedded(dlg, fill=True, refresh_on_close=True)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self.toast("打开画师详情失败：%s" % exc, "error")
 
     def open_url(self, url: str) -> None:
         if not url:

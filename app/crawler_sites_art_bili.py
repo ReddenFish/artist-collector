@@ -518,7 +518,7 @@ def _download_candidates(
 # ---------------------------------------------------------------------------
 _ART_USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _ART_RESERVED_FIRST = {
-    "artwork", "artworks", "projects", "contests", "jobs", "blog", "search",
+    "artwork", "artworks", "artists", "projects", "contests", "jobs", "blog", "search",
     "learning", "channel", "features", "guides", "store", "prints", "careers",
     "about", "login", "signup", "marketplace", "collections", "series",
 }
@@ -526,7 +526,7 @@ _ART_RESERVED_FIRST = {
 
 def _parse_artstation_username(raw: Any) -> str:
     text = str(raw or "").strip()
-    hint = "支持用户名（如 wlop）或 profile URL（https://www.artstation.com/wlop、/users/wlop）"
+    hint = "支持用户名（如 wlop）或 profile URL（https://www.artstation.com/wlop、/users/wlop、/artists/wlop）"
     if not text:
         raise ValueError("ArtStation 目标为空（%s）" % hint)
     username = ""
@@ -547,7 +547,7 @@ def _parse_artstation_username(raw: Any) -> str:
         if not segments:
             raise ValueError("ArtStation 目标缺少用户名：%s（%s）" % (_clip(text), hint))
         first = segments[0]
-        if first.casefold() == "users":
+        if first.casefold() in ("users", "user", "artists"):
             if len(segments) < 2:
                 raise ValueError("ArtStation 目标缺少用户名：%s（%s）" % (_clip(text), hint))
             username = segments[1]
@@ -556,7 +556,7 @@ def _parse_artstation_username(raw: Any) -> str:
                 raise ValueError("ArtStation 目标不是个人主页：%s（%s）" % (_clip(text), hint))
             username = first
     else:
-        username = text
+        username = text.lstrip("@").strip()
     if (
         not _ART_USERNAME_RE.fullmatch(username)
         or username.endswith(".")

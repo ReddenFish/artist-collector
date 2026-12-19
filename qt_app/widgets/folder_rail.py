@@ -20,6 +20,7 @@ from .common import fmt_count, hline
 
 MIME_ARTIST = "application/x-artist-id"
 ROW_HEIGHT = 33
+MAX_FOLDER_DEPTH = 3  # 收藏夹最多 3 级：UI 深度 0/1/2 可新建子文件夹，深度 3 不可再建
 
 # 筛选 key 常量
 KIND_ALL = "all"
@@ -124,12 +125,70 @@ class FolderRow(QFrame):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.setCursor(Qt.PointingHandCursor)
         self.customContextMenuRequested.connect(self._on_context_menu)
+        # 显眼的「＋」按钮：前两级文件夹可继续新建下一级；已到最深第 3 级
+        # （UI depth=2，后端 depth=3）不可再建，和后端 MAX_DEPTH=3 保持一致。
+        self._can_add_child = bool(kind == KIND_FOLDER and self.depth < MAX_FOLDER_DEPTH - 1)
+        self.add_child_btn = None
+        if self._can_add_child:
+            btn = QPushButton("＋", self)
+            btn.setObjectName("railChildAddBtn")
+            btn.setProperty("folderId", folder_id)
+            btn.setAccessibleName(f"在「{label}」下新建子文件夹")
+            btn.setToolTip(f"在「{label}」下新建子文件夹（最多 {MAX_FOLDER_DEPTH} 级）")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedSize(22, 22)
+            btn.setFocusPolicy(Qt.TabFocus)
+            btn.setStyleSheet(
+                f"""
+                QPushButton#railChildAddBtn {{
+                    background: transparent; border: 1px solid transparent; border-radius: 5px;
+                    color: #7f8b9c; font-size: 14px; font-weight: 600; padding: 0 0 2px 0;
+                }}
+                QPushButton#railChildAddBtn:hover {{
+                    background: {C['accent_soft']}; color: #dbe9ff; border-color: {C['accent_line']};
+                }}
+                QPushButton#railChildAddBtn:pressed {{ background: #263e5f; color: #ffffff; }}
+                """
+            )
+            btn.clicked.connect(lambda _checked=False, fid=self.folder_id: self.addChildRequested.emit(fid))
+            btn.show()
+            self.add_child_btn = btn
+            self._add_child_btn = btn
         tip = {"all": "显示全部画师", "favorite": "只看收藏的画师", "pinned": "只看置顶的画师",
                "unclassified": "未归入任何收藏夹的画师（可拖入）"}.get(kind)
         if kind == KIND_FOLDER:
             tip = f"收藏夹：{label}（单击筛选，双击重命名，可拖入画师）"
+            if self._can_add_child:
+                tip += "；点右侧 ＋ 新建子文件夹"
+            else:
+                tip += "；已到 3 级上限，不能继续新建子文件夹"
         if tip:
             self.setToolTip(tip)
+
+    # -- child add button ---------------------------------------------------
+    def _add_btn_geom(self) -> QRect:
+        btn = getattr(self, "add_child_btn", None)
+        if btn is None:
+            return QRect()
+        return QRect(self.width() - 7 - btn.width(), (self.height() - btn.height()) // 2,
+                     btn.width(), btn.height())
+
+    def resizeEvent(self, ev):
+        self._position_add_button()
+        super().resizeEvent(ev)
+
+    def showEvent(self, ev):
+        self._position_add_button()
+        super().showEvent(ev)
+
+    def _position_add_button(self):
+        btn = getattr(self, "add_child_btn", None)
+        if btn is None:
+            return
+        g = self._add_btn_geom()
+        if g.isValid():
+            btn.move(g.topLeft())
+            btn.raise_()
 
     def _chevron_rect(self) -> QRect:
         x = 8 + self.depth * 15
@@ -150,10 +209,13 @@ class FolderRow(QFrame):
         menu = QMenu(self)
         act_rename = menu.addAction("重命名")
         act_child = menu.addAction("新建子文件夹")
+        act_child.setEnabled(bool(self._can_add_child))
+        if not self._can_add_child:
+            act_child.setToolTip("收藏夹最多 3 级，当前文件夹不能再新建子文件夹")
         chosen = menu.exec_(self.mapToGlobal(pos))
         if chosen is act_rename:
             self.renameRequested.emit(self.folder_id)
-        elif chosen is act_child:
+        elif chosen is act_child and self._can_add_child:
             self.addChildRequested.emit(self.folder_id)
 
     def mouseReleaseEvent(self, ev):
@@ -278,7 +340,10 @@ class FolderRow(QFrame):
         p.setFont(count_font)
         fm_c = p.fontMetrics()
         cw = fm_c.horizontalAdvance(count_text)
-        count_x = self.width() - 10 - cw
+        add_w = 0
+        if getattr(self, "_can_add_child", False) and getattr(self, "add_child_btn", None) is not None:
+            add_w = self.add_child_btn.width() + 6
+        count_x = self.width() - 10 - add_w - cw
         p.setPen(QColor("#b9c6dd" if self._selected else C["dim"]))
         p.drawText(QRect(count_x, 0, cw + 2, self.height()), Qt.AlignVCenter | Qt.AlignRight, count_text)
 
@@ -345,7 +410,8 @@ class FolderRail(QFrame):
         head.addStretch(1)
         self._add_btn = QPushButton("＋")
         self._add_btn.setObjectName("railAddBtn")
-        self._add_btn.setToolTip("新建收藏夹")
+        self._add_btn.setAccessibleName("新建收藏夹")
+        self._add_btn.setToolTip("新建根级收藏夹；子文件夹请点对应文件夹行右侧的 ＋")
         self._add_btn.setCursor(Qt.PointingHandCursor)
         self._add_btn.setFixedHeight(26)
         self._add_btn.clicked.connect(lambda: self.addFolderRequested.emit(""))
@@ -367,7 +433,7 @@ class FolderRail(QFrame):
         self._scroll.setWidget(self._host)
         root.addWidget(self._scroll, 1)
 
-        self._hint = QLabel("拖动画师卡片到收藏夹即可移动")
+        self._hint = QLabel("把画师卡片拖入收藏夹即可移动；点文件夹行右侧 ＋ 可新建子文件夹")
         self._hint.setObjectName("railHint")
         self._hint.setWordWrap(True)
         self._hint.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -542,4 +608,4 @@ class FolderRail(QFrame):
 
 
 __all__ = ["FolderRail", "FolderRow", "MIME_ARTIST", "KIND_ALL", "KIND_FAVORITE", "KIND_PINNED",
-           "KIND_UNCLASSIFIED", "KIND_FOLDER"]
+           "KIND_UNCLASSIFIED", "KIND_FOLDER", "MAX_FOLDER_DEPTH"]

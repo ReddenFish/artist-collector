@@ -736,7 +736,7 @@ def _artstation_target_value(text):
         if host != "artstation.com" and not host.endswith(".artstation.com"):
             return ""
         segments = [urllib.parse.unquote(item) for item in parsed.path.split("/") if item]
-        if segments and segments[0].casefold() in ("users", "user"):
+        if segments and segments[0].casefold() in ("users", "user", "artists"):
             segments = segments[1:]
         if not segments:
             return ""
@@ -2153,6 +2153,14 @@ class Repo:
                     if current_category and current_category.casefold() not in {c.casefold() for c in cats}:
                         cats = [current_category] + cats
                 raw_artist["categories"] = dedupe_strings(cats)
+            # 人工通过 PATCH 编辑主标签或次分类后，原自动来源（通常为 classified_by="dsh"）
+            # 不能让 DSH 再以 mode=all/ids 覆盖人工改成的另一套内置标签：已有来源标记时
+            # 改记为 manual（保留 classification 历史）。无来源的旧档案不新增字段，保持
+            # 仅写 main_tag/sub_tags 的既有契约；manual/user 原值保持不变。
+            if "main_tag" in fields or "sub_tags" in fields:
+                old_source = to_str(raw_artist.get("classified_by")).strip()
+                if old_source and old_source.casefold() not in ("manual", "user"):
+                    raw_artist["classified_by"] = "manual"
             if "custom_links" in fields:
                 raw_artist["custom_links"] = fields["custom_links"]
             if "is_favorite" in fields:

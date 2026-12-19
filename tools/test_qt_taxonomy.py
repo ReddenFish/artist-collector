@@ -239,7 +239,7 @@ def run_detail(checks, app):
             checks.eq("main combo canonical data", dlg.tax_main_combo.currentData(), "插画师")
             checks.eq("main combo display label", dlg.tax_main_combo.currentText(), "画师")
             checks.ok("scope hint for illustrator", dlg.tax_scope_hint.property("kind") == "hint"
-                      and "二级分类" in dlg.tax_scope_hint.text())
+                      and "细分标签" in dlg.tax_scope_hint.text())
             checks.ok("tax section sits in left column", dlg.findChild(QPushButton, "dtTaxSaveBtn") is not None)
             checks.ok("save disabled before edits", not dlg.tax_save_btn.isEnabled())
             checks.ok("style_tags separate untouched", dlg.artist["style_tags"] == ["厚涂", "赛璐璐/平涂"])

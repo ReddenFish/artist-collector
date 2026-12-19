@@ -269,6 +269,10 @@ def main():
     (data_dir / "logs").mkdir(parents=True)
     shutil.copy2(REAL_DATA_DIR / "curated" / "artists.json", data_dir / "curated" / "artists.json")
     shutil.copy2(REAL_DATA_DIR / "imported" / "artists.json", data_dir / "imported" / "artists.json")
+    # 保真复制真实 folders.json：真实数据里除 4 个默认根外，还有用户自建的自定义根
+    # （当前为「萝莉」f_22592017bf），且 curated 画师显式指向它。夹具不能只播种默认根，
+    # 否则 check_data / curate 会误报 folder_id not found，也无法覆盖自定义根保留。
+    shutil.copy2(REAL_DATA_DIR / "folders.json", data_dir / "folders.json")
     settings = load_json(REAL_DATA_DIR / "settings.json")
     settings.update({
         "port": PORT, "enabled": False, "sync_eagle": False,
@@ -312,12 +316,51 @@ def main():
     if len(inter) < 3:
         raise SystemExit("隔离副本交集不足，无法继续")
 
-    folders0 = copy.deepcopy(fmod.DEFAULT_ROOT_FOLDERS)
+    # 以落盘的真实 folders.json 为准（FolderStore.read 返回经校验/规范化的深拷贝），
+    # 而不是只取 DEFAULT_ROOT_FOLDERS；当前快照含 4 默认根 + 用户自定义根。
+    folders0 = fmod.FolderStore(data_dir).read()[0]
+    root_ids0 = {f["id"] for f in folders0 if f.get("parent_id") == ""}
+    custom_roots0 = [
+        f for f in folders0
+        if f.get("parent_id") == "" and f["id"] not in set(fmod.DEFAULT_ROOT_IDS)
+    ]
+    all_folder_ids0 = {f["id"] for f in folders0}
+    explicit_folder_ids0 = {
+        aid: str(a.get("folder_id") or "")
+        for aid in curated_ids
+        for a in [raw_artist(raw_curated0, aid)]
+        if a is not None and str(a.get("folder_id") or "")
+    }
+    CHECKS.start("1b. 真实 folders.json 保真夹具（含用户自定义根与 artist.folder_id）")
+    CHECKS.ok(
+        (data_dir / "folders.json").is_file()
+        and set(fmod.DEFAULT_ROOT_IDS) <= root_ids0
+        and (len(folders0) >= len(fmod.DEFAULT_ROOT_FOLDERS)),
+        "隔离副本包含真实 folders.json（4 默认根完整）",
+        f"roots={sorted(root_ids0)}",
+    )
+    CHECKS.ok(
+        bool(custom_roots0) and all(fid in all_folder_ids0 for fid in explicit_folder_ids0.values()),
+        "真实快照含用户自定义根，且显式 artist.folder_id 均指向有效文件夹",
+        f"custom_roots={[(f['id'], f['name']) for f in custom_roots0]} explicit={explicit_folder_ids0}",
+    )
     expected0 = expected_folder_payload(data_dir, folders0)
     views0 = view_map(expected0)
-    CHECKS.eq(set(views0), set(fmod.DEFAULT_ROOT_IDS), "默认根文件夹集合")
+    CHECKS.eq(set(views0), root_ids0, "初始根文件夹集合 = 真实快照根集合（4 默认 + 自定义根）")
     CHECKS.ok(views0["f_root_artist"]["item_count"] > 0, "默认根「画师」初始直接归属 > 0", views0["f_root_artist"])
+    explicit_effective_ok = all(
+        srvmod.normalize_artist(
+            raw_artist(raw_curated0, aid), curated_ids.index(aid), folders0
+        ).get("folder_id") == fid
+        for aid, fid in explicit_folder_ids0.items()
+    )
+    CHECKS.ok(
+        explicit_effective_ok,
+        "真实快照显式 artist.folder_id 在 normalize_artist 后保持（含自定义根）",
+        explicit_folder_ids0,
+    )
     raw_curated_hash0 = sha256_file(data_dir / "curated" / "artists.json")
+    folders_hash0 = sha256_file(data_dir / "folders.json")
 
     handle = ServerHandle(data_dir, tmp_root / "server.log")
     active = {"handle": handle, "tmp_root": tmp_root, "data_dir": data_dir, "restarted": False}
@@ -340,12 +383,12 @@ def main():
         CHECKS.eq(code2, 200, "GET /api/folders 200")
         CHECKS.eq(code3, 200, "GET /api/artists 200")
         CHECKS.eq(sha256_file(data_dir / "curated" / "artists.json"), raw_curated_hash0, "只读请求后 curated 字节不变")
-        CHECKS.ok(not (data_dir / "folders.json").exists(), "只读请求不会提前创建 folders.json（默认根为内存种子）")
+        CHECKS.eq(sha256_file(data_dir / "folders.json"), folders_hash0, "只读请求不改写已复制的真实 folders.json（含自定义根）")
 
-        CHECKS.start("3. 默认文件夹树 / 画师 API 字段 / 标签映射")
+        CHECKS.start("3. 真实文件夹树（默认根 + 自定义根）/ 画师 API 字段 / 标签映射")
         CHECKS.ok(folders_payload.get("ok") is True, "folders ok=true")
         fmap = view_map(folders_payload)
-        CHECKS.eq(set(fmap), set(fmod.DEFAULT_ROOT_IDS), "GET /api/folders 默认四根")
+        CHECKS.eq(set(fmap), root_ids0, "GET /api/folders 返回真实快照全部根（4 默认 + 自定义根）")
         CHECKS.eq(folders_payload.get("max_depth"), 3, "folders max_depth=3")
         for fid, nm, order in (("f_root_artist", "画师", 0), ("f_root_outfit", "穿搭", 1), ("f_root_coser", "Coser", 2), ("f_root_news", "游戏/资讯", 3)):
             CHECKS.eq(fmap.get(fid, {}).get("name"), nm, f"默认根 {fid} 名称")
@@ -353,8 +396,18 @@ def main():
             CHECKS.eq(fmap.get(fid, {}).get("depth"), 1, f"默认根 {fid} depth=1")
             CHECKS.eq(fmap.get(fid, {}).get("order"), order, f"默认根 {fid} order")
             CHECKS.eq(fmap.get(fid, {}).get("path"), nm, f"默认根 {fid} path")
+        custom_view_ok = all(
+            fmap.get(f["id"], {}).get("name") == f["name"]
+            and fmap.get(f["id"], {}).get("parent_id") == ""
+            and fmap.get(f["id"], {}).get("depth") == 1
+            and fmap.get(f["id"], {}).get("order") == f["order"]
+            and fmap.get(f["id"], {}).get("path") == f["name"]
+            for f in custom_roots0
+        )
+        CHECKS.ok(custom_view_ok, "真实用户自定义根出现在 GET /api/folders 且名称/层级/顺序/路径保留",
+                  [(f["id"], f["name"], f.get("order")) for f in custom_roots0])
         tree = folders_payload.get("tree")
-        CHECKS.ok(isinstance(tree, list) and len(tree) == 4, "folders tree 有 4 个根节点")
+        CHECKS.ok(isinstance(tree, list) and len(tree) == len(root_ids0), f"folders tree 有 {len(root_ids0)} 个根节点（含真实自定义根）")
         if isinstance(tree, list) and tree:
             CHECKS.ok(all(isinstance(n.get("children"), list) for n in tree), "tree 每个根含 children 列表")
         CHECKS.ok("item_count" in fmap["f_root_artist"] and "descendant_count" in fmap["f_root_artist"], "folder 视图含 item_count/descendant_count")
@@ -377,7 +430,7 @@ def main():
 
         artists = artists_payload.get("artists", [])
         CHECKS.eq(len(artists), len(artists_raw0), "GET /api/artists?limit=500 返回全量")
-        valid_initial_ids = set(fmod.DEFAULT_ROOT_IDS)
+        valid_initial_ids = set(root_ids0)
         norm0 = [srvmod.normalize_artist(raw, i, folders0) for i, raw in enumerate(artists_raw0)]
         norm0_map = {a["id"]: a for a in norm0}
         field_ok = True
@@ -920,6 +973,30 @@ def main():
             if cc:
                 CHECKS.eq((cc.get("folder_id"), cc.get("is_favorite"), cc.get("is_pinned"), cc.get("main_tag")), ("", True, True, "未分类"), "curate 后 C 保留 folder_id 空/收藏/置顶/未分类")
             CHECKS.eq(sha256_file(data_dir / "folders.json"), sha256_file(rollback_dir / "folders.json"), "curate 不改动 folders.json")
+            after_cur_folders = fmod.FolderStore(data_dir).read()[0]
+            after_cur_by_id = {f["id"]: f for f in after_cur_folders}
+            snapshot_custom_by_id = {f["id"]: f for f in custom_roots0}
+            CHECKS.eq(
+                {fid: after_cur_by_id.get(fid) for fid in snapshot_custom_by_id},
+                snapshot_custom_by_id,
+                "curate 后原有用户自定义根完整保留（name/parent_id/order 不变）",
+            )
+            custom_artist_pairs = [
+                (aid, fid) for aid, fid in explicit_folder_ids0.items()
+                if fid in snapshot_custom_by_id and aid not in (aid_a, aid_b, aid_c)
+            ]
+            custom_artists_after_cur = [
+                (aid, fid, raw_artist(after_cur, aid)) for aid, fid in custom_artist_pairs
+            ]
+            CHECKS.ok(
+                bool(custom_artist_pairs)
+                and all(
+                    artist is not None and artist.get("folder_id") == fid
+                    for aid, fid, artist in custom_artists_after_cur
+                ),
+                "curate 后原有自定义根下的显式 artist.folder_id 保留（不被迁移/清空）",
+                [(aid, fid, (artist or {}).get("folder_id")) for aid, fid, artist in custom_artists_after_cur],
+            )
             code, _ = http("GET", "/api/health")
             CHECKS.eq(code, 0, "隔离 server 已停止（health 不可达）")
             cp3_rc, cp3_out, cp3_problems = run_check_data(data_dir)

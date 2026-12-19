@@ -1,7 +1,9 @@
 # 画师收集器 · 架构与维护地图
 
-> 更新：2026-12-19（维护者向；记录在盘源码的结构，不写死运行中的 PID/画师计数）。
+> 更新：2026-12-19 14:55（维护者向；记录在盘源码的结构，不写死运行中的 PID/画师计数）。
 > 实时数量与进程状态以 `GET /api/health`、`/api/stats` 及交付说明为准；验收数字见 [qt-verification.md](qt-verification.md)、[media-repair.md](media-repair.md)，用户操作见根 [README.md](../README.md)。
+>
+> **交付时点运行态与验收注记（2026-12-19 14:55 同步；非架构常量，数据随用户操作变化）**：**14:18:58** 后端重启为 **PID 46964**，**14:21:07** 新版 Qt 为 **PID 46052**（旧 42396 已关闭；用户仍在使用）；docs-qa 14:20:45–14:21:29 只读：health ok / **462 位** / stats **2128 件**（pixiv 461 + xhs 1）、categories classified **365** / unclassified **97** / missing_subtags **0**、following **679 / new 218 / archived 461 / failed 87**（updated 12:14:30）、crawler **2 位 / 172 件**、folders **5**、Eagle **860 / linked 3**。**12:10 新一轮 QA 终版已于 14:45:10 落盘：95/95 PASS（0 FAIL/errors/flash、29 张 1440×900），隔离写 17/17、owner core 27/27；真实写/Eagle 写未执行**（详见 [qt-verification.md §12.7](qt-verification.md) 与 [qt-requirements-audit.md](qt-requirements-audit.md) §13）。此处不把 PID/计数写成契约；进程与模块实际连接方式见 §2/§5；owner/独立模块证据与已知边界见 [README.md](../README.md) §8/§11。
 
 ## 1. 定位与边界
 
@@ -78,11 +80,42 @@ app/server.py（ThreadingHTTPServer，独立后台进程）
 
 ## 5. Qt 界面层（`qt_app/`）
 
-- `shell.py`：`MainWindow` 持有顶栏、`QStackedWidget` 与异步任务池；`PAGE_SPECS` 固定 5 页（画师档案 / 关注列表 / 爬虫列表 / Eagle 档案 / 设置），页面类按需 `importlib` 加载；`Ctrl+1..5` 切页、`F5/Ctrl+R` 刷新。
+- `shell.py`：`MainWindow` 持有顶栏、`QStackedWidget`、异步任务池与**单窗口内嵌覆盖层 host**；`PAGE_SPECS` 固定 5 页（画师档案 / 关注列表 / 爬虫列表 / Eagle 档案 / 设置），页面类按需 `importlib` 加载；`Ctrl+1..5` 切页、`F5/Ctrl+R` 刷新；覆盖层生命周期见 §5.1。
 - `api.py`：`ApiClient` 封装 `requests.Session` 调本机后端，统一抛 `ApiError`；调用方在后台线程执行，信号回主线程更新控件。
 - `pages/`：`artists_page.py` 负责档案列表、收藏夹/分类/搜索、DSH 状态与分类筛选；`following_page.py` 消费关注收件箱与批量操作；`crawler_page.py` 管理抓取目标/项目；`eagle_page.py` 为 Eagle 关联与媒体修复入口；`settings_page.py` 保存设置、浏览器登录与 Cookie 状态。
-- `widgets/`：`artist_dialog.py`（三栏详情、左栏代表作与分类编辑、爬虫/Eagle 操作）、`image_viewer.py`（静态/视频查看；原生解码失败回退 ffmpeg→GIF→QMovie，见验收报告）、`classify_dialog.py`、`category_filter.py`、`following_row.py`、`folder_rail.py`、`artist_grid.py`、`common.py`。
+- `widgets/`：`artist_dialog.py`（三栏详情、左栏代表作与分类编辑、逐平台抓取、Eagle 搜索/绑定、单一自有标签等）、`image_viewer.py`（静态/视频查看；内嵌或独立；底部“鸟瞰图”行右端的上一张/下一张按钮；原生解码失败回退 ffmpeg→GIF→QMovie，见验收报告）、`classify_dialog.py`、`category_filter.py`（主/二级分类、搜索、文件夹与“已爬取”AND 筛选）、`following_row.py`、`folder_rail.py`（文件夹树 + 侧栏子文件夹新建）、`artist_grid.py`、`common.py`。
 - UI 只通过后端 API 读写；不要绕过 API 直接改 `data/`。**关闭窗口不会取消后端任务**；DSH 对话框关闭只停本地轮询，可重开恢复，`_closed` 用来防止已关闭页面的迟到刷新。
+
+### 5.1 单窗口内嵌覆盖层（12:10 轮）
+
+目标是不再为详情/查看器/DSH 分类弹新的顶层窗口：所有二级界面都是 `MainWindow` 内部受管子控件，切换时无闪窗、不丢主窗口，窗口关闭时集中释放。
+
+```text
+MainWindow
+├─ topBar（顶栏/导航）
+├─ contentRoot
+│  ├─ left rail / page stack（五页）
+│  └─ overlayHost（QWidget，空栈时 hidden；位于页面上方、Toast 下方）
+├─ Toast（始终在覆盖层上方）
+└─ overlay stack（逻辑栈，非布局）：[artistDetail] → [imageViewer] → [...]
+```
+
+- **host 与几何**：`MainWindow._overlay_host` 是 `contentRoot` 的子控件，`objectName="overlayHost"`，初始隐藏；`resizeEvent` 调 `_sync_overlay_geometry()`。`overlay_host()` / `overlay_active` 为页面/测试提供只读入口。`_layout_overlays()` 对 `fill=True` 的对话框铺满 host；`fill=False`（DSH 面板）保持构造尺寸并居中，收窄到 `host - 48px`。
+- **压栈 API**：统一用 `open_embedded(dialog, fill=True, on_closed=None, refresh_on_close=False)`（兼容别名 `push_overlay`）。`_prepare_embedded()` 必须先 `setParent(host)` 再改为 `Qt.Widget`、`setModal(False)`、`Qt.NonModal`，避免先作为顶层窗闪现；旧式直接 `exec_()` 不再是新路径。重复打开同一实例仅 `show/raise`，不重复压栈。
+- **出栈与回退**：`_on_overlay_closed()` 从 `_overlay_stack` 弹出并 `hide()/deleteLater()`；若栈内仍有下层（例如从详情打开的查看器），重新 `show/raise` 下层并恢复焦点与布局；栈清空后才隐藏 host，且仅当 `refresh_on_close=True` 时刷新当前页与标签计数（`_refresh_after_overlay()`）。`MainWindow.closeEvent` 调 `_shutdown_overlays()`，`_overlay_closing_all` 防止关闭/刷新竞态。`finished`/`closed` 信号均接同一出栈逻辑。
+- **档位与调用者**：
+
+| 二级界面 | 入口 | 入栈参数 | 说明 |
+| --- | --- | --- | --- |
+| 画师详情 `ArtistDetailDialog` | 画师档案页双击/查看 | `fill=True, refresh_on_close=True` | `show_artist` 先关闭已有的顶层详情再打开新实例；覆盖层关闭后刷新列表/分类/Eagle 等状态。详情内再打开查看器时详情留在栈内。 |
+| 图片查看器 `ImageViewerDialog(embedded=True)` | 详情/列表的图片 | `fill=True` | `open_viewer` 在 host 上打开并压栈；关闭查看器回到下层详情；没有详情时回到页面并隐藏 host。`ImageViewerDialog` 仍支持旧的独立/测试构造，内嵌模式拒绝 `exec_()`。 |
+| DSH 自动分类 `ClassifyDialog` | 详情/档案页 DSH 按钮 | `fill=False`（居中） | 通过 `shell.open_embedded` 非模态嵌入，后台轮询在关闭时仅停本地轮询；后端任务继续，重开可恢复；`artists_page._closed` 与 `_on_dsh_embedded_closed` 防止迟到回调写已关页面。无 shell 嵌入能力时保留 `exec_()` 兼容分支。 |
+| 子文件夹创建 | `FolderRail` 的 `+` / 右键“新建子文件夹” | 页内对话框/输入框（不占覆盖栈） | 侧栏文件夹行 `+`（`railChildAddBtn`，22×22，常态/悬停可见）发 `addChildRequested(folder_id)`，根级「浏览」标题右端按钮发 `addFolderRequested("")`；画师档案页 `_create_folder(parent_id)` 调后端 `/api/folders`，`MAX_FOLDER_DEPTH=3`（第 1、2 层行有 ＋，第 3 层最深无 ＋、后端 400）。新建成功后父级自动展开并显示新夹；**未实现自动选中/滚动**。拖拽入夹仍走原移动路径。 |
+
+- **查看器左右按钮（viewer-dev 13:11 定稿）**：`ImageViewerDialog` 的 `viewerPrev`（`‹ 上一张`）/`viewerNext`（`下一张 ›`）不是压在图片上，而是放在底部「鸟瞰图」caption 行最右（不遮图片/关闭钮），固定高 **34px**、最小宽 **92px**、可访问名与文本一致，由 `_nav_btn()` 创建（`qt_app/widgets/image_viewer.py:1846-1847`，`_nav_btn` 约 1860 起）；响应式由 caption 布局负责。点击分别调用 `_on_prev_clicked/_on_next_clicked` → `go_prev()/go_next()`，与键盘 `←/→` 共用索引边界：首项禁用上一张（仍可见）、末项禁用下一张、单项/空列表两者禁用、**不循环**；禁用时 tooltip 显示“已经是第一张/最后一张”，**禁用后焦点拉回当前 stage/video**，点击后焦点留在查看器内；缩放、鸟瞰缩略图条、复制、打开原帖、视频回退等原有能力保留。内嵌模式下非顶层窗口、`Qt.NonModal`、无 `windowHandle`，由 shell 提供布局并填满 overlay host（最小 900×580）；`show()/resize` 正常，`hide()` 仅隐藏、不销毁、不发 `closed`、不清理，再 `show()` 可继续用；只有 ×/Esc/`close_viewer`/`reject`/`done`/`closeEvent` 才经幂等 `_shutdown` → `closed` 一次 + `finished` + hide，因此关闭查看器会回到下层详情，临时隐藏不会误丢资源与栈状态。普通顶层 `exec_()` 保留旧行为，embedded 下调 `exec_()` 抛 `RuntimeError`（`:3188`）。证据：docs-qa 独立 61/61、owner 旧静态 59/59、旧视频 22/22、真 MainWindow 集成 12/12；见 [qt-verification.md](qt-verification.md) 的 12:10 轮记录。
+- **已爬取筛选**：`category_filter.py` 的 `is_crawled_artist(artist)` 只认 `crawler_count > 0`（已抓取作品数，缺失/非法按 0，不把旧字段缺失误判为已爬取）；`crawled_btn` 显示 `已爬取 N`，与主分类/二级分类/搜索/文件夹 AND 叠加，筛选摘要中出现“已爬取”。该筛选只影响显示，不改数据。
+- **实现约束**：内嵌 dialog 不得自己 `setWindowFlags(Qt.Dialog)`/`exec_()`；不要直接 `deleteLater()` 一个未出栈的覆盖层；页面刷新通过 shell/信号回主线程；测试用 `overlay_host()`、`overlay_active` 与 `QApplication.topLevelWidgets()` 断言“无新增顶层窗口”。兼容旧的独立 `exec_()` 分支仅用于无 shell 单元测试/历史调用，不能作为真实入口。
+- **验收边界**：源码落点与逻辑如上；真 Windows QPA 无闪窗、键盘/焦点、查看器回退、DSH 关闭恢复、子夹创建、已爬取组合筛选与多图抓取的实测结果统一记在 [qt-verification.md](qt-verification.md) 与 [qt-requirements-audit.md](qt-requirements-audit.md)，在 QA 矩阵签字前不把本节当作通过声明。
 
 ## 6. 后端分层与 API
 
@@ -136,6 +169,8 @@ app/server.py（ThreadingHTTPServer，独立后台进程）
 - Qt 爬虫页/API 配置平台目标（Pixiv ID/用户名、URL 等）；`CrawlerManager` 以子进程/调用方式执行 `app/crawler.py`，各来源隔离，单站失败不中断其他站。
 - 作品媒体下载、校验、临时文件写入与 `os.replace`；视频目标格式为 `.webm`；`safe_mode` 复用敏感词口径。Cookie 由 `crawler_auth.py` 在本机保存/读取，爬虫运行前校验来源;`crawler_state.json` 记录任务状态。
 - 每次抓取/观看结果以实际文件与索引为准；不要绕过下载器直接拼外链。
+- **逐平台手动抓取**（12:10 轮）：`POST /api/crawler` 接受 `artist_id`、`targets` 与可选 `platform`；非空 `platform` 必须是 `CRAWLER_PLATFORMS` 之一（否则 400 `invalid_platform`），且该平台的活跃目标必须已填写（否则 400 `empty_targets`）；有任务运行时 409 `crawler_busy`。`POST /api/crawler/run` 同样接受可选 `platform` 与 `artist_id`（缺省为所有含该平台目标且有目标的画师）；`CrawlerManager.start(..., only_platform=platform)` 传给抓取器，worker 只运行该平台的活跃目标；未填平台的旧路径仍抓全部目标。成功后返回 202 和 `job`。平台标签与错误文案见 `CRAWLER_LABELS`；真实单平台抓取由用户/QA 冒烟，隔离测试见 [qt-verification.md](qt-verification.md)。
+- **Pixiv 多图抓全**：`_pixiv_detail()` 读取 `pageCount`（上限 `_PIXIV_MAX_PAGES=200`），按页拆出 `_page_candidates`；`_pixiv_page_variant_urls()` 按 `original→regular→small→thumb→mini` 选择每页地址并改写页标记，缺 original 时退回选中地址。多页帖每页是独立候选：`key="pixiv_<illust_id>_p<0基页码>"`、`work_id="<illust_id>_p<页码>"`、`media_index=page_index+1`，`original_url` 保留逐页原图地址；单页保持旧键 `pixiv_<id>` 不变。`_crawl_pixiv_source()` 把 `_page_candidates` 展开后逐页并发下载，某一页失败只记入错误，不丢弃同帖其他页；对外公开作品字段由 `_public_work()` 剥离私有字段。注意：下载文件名/去重键随 `_p<index>` 变化，旧单页索引兼容；多页截图/计数与真实回归以验收报告为准。
 
 ### 9.3 DSH 自动分类
 
@@ -193,10 +228,12 @@ app/server.py（ThreadingHTTPServer，独立后台进程）
 - **Eagle**：真实写入依赖 Eagle 已安装运行、根目录/权限/版本正确；只读树或绑定操作不会修改 Eagle；真实库的清理/去重需人工确认。
 - **外部服务**：DSH 分类依赖本机 DSH CLI/凭据与模型可用性；真实登录/外网采集/真实 Eagle 写入没有纳入可重复自动化，需用户或 Lead 人工冒烟。
 - **界面与历史**：仅 Qt 桌面版，不再维护移动端响应式/旧首页 hero/旧画廊；`docs/legacy-web/` 仅供溯源，不能与当前数据混写。一个 `data/` 只应有一个写入服务；`--no-scheduler` 仅用于隔离验收。
+- **12:10 轮验收边界（2026-12-19 14:55 同步 QA 终版）**：`new-features-qa` 于 **14:45:10** 用 PID 46964/Qt 46052 完成 **N01–N10+N00：95/95 PASS**（0 FAIL/errors/flash、29 张 1440×900），隔离写 17/17，owner core 仅只读复跑 27/27；终版以 [`qt-requirements-audit.md`](qt-requirements-audit.md) 顶部与 §13 为准。证据：`data/logs/_nfqa_qt_round26.json`、`_nfqa_qt_round26_backend_iso.json`、`_nfqa_qt_real_guard_before/after.json`（真实 data 6 文件 sha 未变）、`_nfqa_qt_verify_owner_real.log`、`app/screenshots/qt/requirements-audit/round27/`；详见 `qt-verification.md` §12.7。**真实写路径边界保留**：真实 8788 全程只读；真实保存/回滚、Eagle 绑定/解绑/同步、真实外网 Pixiv/Twitter 逐平台与多图抓取、真实登录、真实 DSH 重跑均未执行（DSH 仅只读已完成 171/171）；真实 Eagle 只读 860 夹、linked 3、旧绑定 `MXQEVO0194MDQ` 走 UI fallback。QA 95 项未单列 G 自动填、I 文件夹子夹、J Pixiv 多图，仅保留 owner/独立模块证据（新轮 205/0、folder 45/0、Pixiv 多图 18 OK + mock 45/45）；ArtStation `/artists/zoe` 归一化/`/artists` 拒绝由 QA N04 覆盖。
 
 ## 14. 文档索引
 
 - 用户操作：[README.md](../README.md)、[following.md](following.md)、[extension/README.md](../extension/README.md)
-- 验收：[qt-verification.md](qt-verification.md)、[media-repair.md](media-repair.md)、[following-verification.md](following-verification.md)
+- 验收：[qt-verification.md](qt-verification.md)（§12.7 为 12:10 轮终版回填：QA 95/95、隔离 17/17、owner core 27/27、真实写边界；§12.1–§12.6 为 14:25 阶段记录）、[qt-requirements-audit.md](qt-requirements-audit.md)（new-features-qa 主写；14:51 终版，顶部与 §13）、[media-repair.md](media-repair.md)、[following-verification.md](following-verification.md)
+- 手工验收：[manual-test.md](manual-test.md)（12:10 十项 + 单窗口；§4 已按 QA §13 14:45 终版回填，§8 列证据与未单列/真实写边界；未单列 G/I/J 与真实写仍需用户/人工签核）
 - 启动器：[launcher/README.md](../launcher/README.md)
 - 历史：[legacy-web/README.md](legacy-web/README.md)

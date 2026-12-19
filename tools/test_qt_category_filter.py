@@ -28,7 +28,7 @@ from PyQt5.QtTest import QTest  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 from qt_app.theme import apply_app_theme  # noqa: E402
-from qt_app.widgets.category_filter import CategoryFilter  # noqa: E402
+from qt_app.widgets.category_filter import CategoryFilter, is_crawled_artist  # noqa: E402
 
 SHOT_DIR = ROOT / "app" / "screenshots" / "qt" / "subcats"
 
@@ -73,8 +73,11 @@ def make_artist(i, name, main_tag, subs=None, **extra):
 
 def make_artists():
     return [
-        make_artist(0, "Komachan", "插画师", ["人物插画", "日系"], is_favorite=True),
-        make_artist(1, "蕾克Rike", "插画师", ["人物插画", "暗黑/哥特"]),
+        make_artist(0, "Komachan", "插画师", ["人物插画", "日系"], is_favorite=True,
+                    crawler_count=18, crawler_active=True),
+        # 有抓取目标 / 平台作品数，但没有已抓取作品（crawler_count=0）：不算已爬取。
+        make_artist(1, "蕾克Rike", "插画师", ["人物插画", "暗黑/哥特"],
+                    crawler_active=True, work_count=504, crawler_targets={"pixiv": "123"}),
         make_artist(2, "rucaco", "插画师", ["日系", "清新/治愈"]),
         make_artist(3, "Aira", "插画师", ["人物插画", "日系"]),
         make_artist(4, "雨沐子", "插画师", ["纯场景", "日系"]),
@@ -83,7 +86,7 @@ def make_artists():
         make_artist(7, "虚空领主", "插画师", ["人物插画", "日系"]),
         make_artist(8, "纯场景画师", "插画师", ["纯场景"]),
         make_artist(9, "自定义画师", "插画师", ["自定义题材", "日系"]),
-        make_artist(10, "穿搭A", "穿搭", []),
+        make_artist(10, "穿搭A", "穿搭", [], crawler_count=7),
         make_artist(11, "穿搭B", "穿搭", []),
         make_artist(12, "CoserA", "Coser", ["人物插画"]),
         make_artist(13, "游戏A", "游戏/资讯", []),
@@ -173,6 +176,132 @@ def run():
     check(f.heightForWidth(f.width()) >= 44, "initial heightForWidth >= 44",
           f"hfw={f.heightForWidth(f.width())}")
     eq(len(changes), 0, "no signals during initial load")
+
+    # ---- 「已爬取」 quick filter (crawler_count > 0) -------------------
+    check(is_crawled_artist({"crawler_count": 18}), "helper: positive int => crawled")
+    check(is_crawled_artist({"crawler_count": "7"}), "helper: numeric string => crawled")
+    for bad in ({"crawler_count": 0}, {"crawler_count": -2}, {"crawler_count": None},
+                {"crawler_count": True}, {"crawler_count": "x"}, {}, None):
+        check(not is_crawled_artist(bad), f"helper: not crawled for {bad!r}")
+    check(not is_crawled_artist({"crawler_active": True, "work_count": 500}),
+          "helper: active/work_count without crawler_count is not crawled")
+    eq(f.crawled_only, False, "crawled filter off initially")
+    eq(f.crawled_count, 2, "crawled_count = artists with crawler_count > 0 (2)")
+    check(f.crawled_btn is not None, "crawled toggle exists")
+    check(not f.crawled_btn.isHidden(), "crawled toggle not hidden")
+    eq(f.crawled_btn.objectName(), "catCrawledToggle", "crawled toggle objectName")
+    eq(str(f.crawled_btn.property("catRole")), "crawled", "crawled toggle role")
+    check(str(f.crawled_btn.property("catActive")) == "false", "crawled toggle inactive")
+    check(str(f.crawled_btn.property("catZero")) == "false", "crawled toggle nonzero")
+    eq(f.crawled_btn.text(), "已爬取 2", "crawled toggle shows real count")
+    check("2 位" in f.crawled_btn.accessibleName(), "crawled accessible name mentions count",
+          f.crawled_btn.accessibleName())
+    check("未选中" in f.crawled_btn.accessibleName(), "crawled accessible name inactive")
+    check("crawler_count > 0" in f.crawled_btn.toolTip(), "crawled tooltip explains criterion",
+          f.crawled_btn.toolTip())
+    eq(f.matches(artists[0]), True, "crawled artist matches default filter")
+    eq(f.matches(artists[1]), True, "active-only artist matches default filter")
+    eq(f.summary_text(), "", "crawled filter does not change initial summary")
+    eq(f.current_filters()["crawled_only"], False, "filters payload crawled_only false")
+
+    # 点击真实按钮 → 只显示 2 位已爬取（a00/a10）
+    f.crawled_btn.click()
+    QTest.qWait(40)
+    eq(f.crawled_only, True, "click crawled toggle turns filter on")
+    eq(f.result_count(), 2, "crawled only => 2 results")
+    eq(ids(f.filter_artists(artists)), ["a00", "a10"], "crawled only ids")
+    eq(f.summary_text(), "已爬取 · 1 项", "crawled summary alone")
+    eq(f.active_condition_count(), 1, "crawled counts as one active condition")
+    eq(f.has_active_filters(), True, "crawled-only is an active filter")
+    eq(f.current_filters()["crawled_only"], True, "filters payload crawled_only true")
+    eq(f.filters()["crawled_only"], True, "filters alias payload crawled_only true")
+    check(str(f.crawled_btn.property("catActive")) == "true", "crawled toggle active")
+    check(str(f.crawled_btn.property("catZero")) == "false", "crawled toggle still nonzero")
+    check("已选中" in f.crawled_btn.accessibleName(), "crawled accessible name active")
+    check("已选中" in f.crawled_btn.toolTip(), "crawled tooltip active")
+
+    # 叠加主分类：已爬取 ∩ 画师 => a00
+    n_crawl = len(changes)
+    f.main_tab_buttons["插画师"].click()
+    eq(f.crawled_only, True, "main select keeps crawled filter")
+    eq(f.selected_main, "插画师", "main select works with crawled filter")
+    eq(f.result_count(), 1, "crawled ∩ 插画师 => 1")
+    eq(ids(f.filter_artists(artists)), ["a00"], "crawled + main ids")
+    eq(f.summary_text(), "画师 · 已爬取 · 2 项", "summary crawled + main")
+    eq(f.active_condition_count(), 2, "conditions crawled + main")
+    eq(len(changes), n_crawl + 1, "main click emits once with crawled active")
+    # 已爬取 ∩ 穿搭 => a10
+    f.main_tab_buttons["穿搭"].click()
+    eq(f.result_count(), 1, "crawled ∩ 穿搭 => 1")
+    eq(ids(f.filter_artists(artists)), ["a10"], "crawled + 穿搭 ids")
+    eq(f.summary_text(), "穿搭 · 已爬取 · 2 项", "summary crawled + 穿搭")
+
+    # 叠加二级标签：已爬取 ∩ 画师 ∩ 日系 => a00
+    f.main_tab_buttons["插画师"].click()
+    f.toggle_subtag("日系")
+    eq(f.result_count(), 1, "crawled ∩ 画师 ∩ 日系 => 1")
+    eq(f.summary_text(), "画师 · 已爬取 · 日系 · 3 项", "summary crawled + main + sub")
+    eq(f.active_condition_count(), 3, "conditions crawled + main + sub")
+    eq(f.crawled_only, True, "subtag does not drop crawled")
+    # 已爬取 ∩ 画师 ∩ 纯场景（无已爬取画师有该标签）=> 空结果，但仍激活可恢复
+    f.toggle_subtag("日系")
+    f.toggle_subtag("纯场景")
+    eq(f.selected_subs, ["纯场景"], "sub selection changed to 纯场景")
+    eq(f.result_count(), 0, "crawled ∩ 画师 ∩ 纯场景 => 0")
+    eq(f.has_active_filters(), True, "empty crossed filter stays active")
+    eq(f.summary_text(), "画师 · 已爬取 · 纯场景 · 3 项", "summary on empty crossed filter")
+
+    # 关闭已爬取：保留画师/纯场景 → 恢复 2 位（a04/a08）
+    f.crawled_btn.click()
+    QTest.qWait(40)
+    eq(f.crawled_only, False, "second crawled click turns filter off")
+    eq(f.result_count(), 2, "turning crawled off restores 2 for 画师 ∩ 纯场景")
+    eq(ids(f.filter_artists(artists)), ["a04", "a08"], "restored ids after crawled off")
+    eq(f.summary_text(), "画师 · 纯场景 · 2 项", "summary after crawled off")
+    eq(f.active_condition_count(), 2, "conditions after crawled off")
+    check(str(f.crawled_btn.property("catActive")) == "false", "crawled toggle inactive again")
+
+    # 公共 API 的无用重复操作不 emit
+    n_noop = len(changes)
+    eq(f.set_crawled_only(False), False, "set_crawled_only same value => False")
+    eq(len(changes), n_noop, "no-op set_crawled_only does not emit")
+    eq(f.set_crawled_only(True), True, "set_crawled_only(True) => True")
+    eq(len(changes), n_noop + 1, "set_crawled_only emits once")
+    eq(f.summary_text(), "画师 · 已爬取 · 纯场景 · 3 项", "summary token order main/crawled/subs")
+    eq(f.set_crawled_only(True), False, "set_crawled_only same true => False")
+    eq(len(changes), n_noop + 1, "no duplicate emit")
+    eq(f.toggle_crawled_only(emit=False), True, "toggle_crawled_only(emit=False)")
+    eq(len(changes), n_noop + 1, "emit=False toggles without signal")
+    eq(f.crawled_only, False, "emit=False toggled off")
+
+    # clear_filters 清掉已爬取
+    f.clear_filters()
+    eq(f.crawled_only, False, "clear_filters resets crawled_only")
+    eq(f.selected_main, "", "clear_filters resets main after crawled")
+    eq(f.selected_subs, [], "clear_filters resets subs after crawled")
+    eq(f.result_count(), 16, "clear_filters restores all after crawled")
+    eq(f.summary_text(), "", "clear_filters clears summary after crawled")
+
+    # set_artists 重算已爬取数量并更新按钮文字/catZero
+    f.set_crawled_only(True, emit=False)
+    f.set_artists([artists[0]])
+    QTest.qWait(30)
+    eq(f.crawled_count, 1, "set_artists recomputes crawled_count => 1")
+    eq(f.crawled_btn.text(), "已爬取 1", "crawled button text follows subset")
+    eq(f.result_count(), 1, "crawled result count for subset => 1")
+    f.set_artists([artists[1]])
+    QTest.qWait(30)
+    eq(f.crawled_count, 0, "set_artists recomputes crawled_count => 0")
+    eq(f.crawled_btn.text(), "已爬取 0", "crawled button text zero")
+    check(str(f.crawled_btn.property("catZero")) == "true", "crawled catZero true at 0")
+    eq(f.result_count(), 0, "crawled result count zero subset => 0")
+    f.set_artists(artists)
+    QTest.qWait(30)
+    eq(f.crawled_count, 2, "restored artists crawled_count => 2")
+    eq(f.crawled_btn.text(), "已爬取 2", "restored crawled button text")
+    check(str(f.crawled_btn.property("catZero")) == "false", "crawled catZero false restored")
+    f.clear_filters()
+    changes.clear()
 
     # ---- main selection via real button click --------------------------
     f.main_tab_buttons["插画师"].click()
@@ -393,6 +522,8 @@ def run():
     # emulate artists_page: category widget is shown, data arrives later
     f.update_categories(UI_PAYLOAD, emit=False)
     f.set_artists(artists)
+    # keep the crawled toggle active in layout/wrapping screenshots too
+    f.set_crawled_only(True, emit=False)
     f.select_main("插画师")
     f.toggle_subtag("人物插画")
     f.toggle_subtag("日系")
@@ -464,6 +595,13 @@ def _assert_all_inside(f, tag):
         p = btn.mapTo(f, QPoint(0, 0))
         if p.x() < 0 or p.x() + btn.width() > f.width() + 1 or p.y() < 0 or p.y() + btn.height() > f.height() + 1:
             bad.append((f"chip:{key}", (p.x(), p.y(), btn.width(), btn.height(), f.width(), f.height())))
+    crawl = f.crawled_btn
+    if crawl is None or not crawl.isVisible():
+        bad.append(("crawled", "hidden"))
+    else:
+        p = crawl.mapTo(f, QPoint(0, 0))
+        if p.x() < 0 or p.x() + crawl.width() > f.width() + 1 or p.y() < 0 or p.y() + crawl.height() > f.height() + 1:
+            bad.append(("crawled", (p.x(), p.y(), crawl.width(), crawl.height(), f.width(), f.height())))
     check(not bad, f"all tabs/chips inside filter at {tag}", bad[:6])
 
 
