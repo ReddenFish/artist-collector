@@ -1497,15 +1497,16 @@ QPushButton#viewerCopyLink:hover, QPushButton#viewerOpenPost:hover {
 QPushButton#viewerCopyLink:pressed, QPushButton#viewerOpenPost:pressed {
     background: #23272f; border-color: #4f596a;
 }
-QPushButton#viewerCopyLink:focus, QPushButton#viewerOpenPost:focus, QPushButton#viewerClose:focus {
+QPushButton#viewerCopyLink:focus, QPushButton#viewerOpenPost:focus,
+QPushButton#viewerClose:focus, QPushButton#viewerCloseLeft:focus {
     border-color: #5b9cff;
 }
-QPushButton#viewerClose {
+QPushButton#viewerClose, QPushButton#viewerCloseLeft {
     background: transparent; color: #c7cbd3; border: 1px solid transparent;
     border-radius: 10px; font-size: 22px; font-weight: 400; padding: 0 0 2px 0;
 }
-QPushButton#viewerClose:hover { background: #242830; color: #ffffff; }
-QPushButton#viewerClose:pressed { background: #2f3540; }
+QPushButton#viewerClose:hover, QPushButton#viewerCloseLeft:hover { background: #242830; color: #ffffff; }
+QPushButton#viewerClose:pressed, QPushButton#viewerCloseLeft:pressed { background: #2f3540; }
 QFrame#viewerZoomBar {
     background: rgba(22, 24, 28, 244); border: 1px solid #363c47; border-radius: 17px;
 }
@@ -1559,16 +1560,23 @@ QPushButton#viewerVideoRetry:hover, QPushButton#viewerVideoPost:hover {
 QPushButton#viewerVideoRetry:pressed, QPushButton#viewerVideoPost:pressed { background: #1f2732; }
 QPushButton#viewerVideoRetry:focus, QPushButton#viewerVideoPost:focus { border-color: #5b9cff; }
 QPushButton#viewerPrev, QPushButton#viewerNext {
-    background: #20242b; color: #eef1f5; border: 1px solid #3b4350;
-    border-radius: 9px; padding: 0 14px; font-size: 12px; font-weight: 600;
+    background: rgba(17, 19, 23, 226); color: #f2f5f9;
+    border: 1px solid rgba(255, 255, 255, 38); border-radius: 23px;
+    padding: 0 0 4px 0; font-size: 30px; font-weight: 500;
+    font-family: "Segoe UI", "Arial", sans-serif;
 }
 QPushButton#viewerPrev:hover, QPushButton#viewerNext:hover {
-    background: #2a303a; border-color: #5b9cff; color: #ffffff;
+    background: rgba(42, 48, 58, 246); border-color: #5b9cff; color: #ffffff;
 }
-QPushButton#viewerPrev:pressed, QPushButton#viewerNext:pressed { background: #1c2027; border-color: #4a5566; }
-QPushButton#viewerPrev:focus, QPushButton#viewerNext:focus { border-color: #5b9cff; }
+QPushButton#viewerPrev:pressed, QPushButton#viewerNext:pressed {
+    background: rgba(26, 30, 36, 250); border-color: #4a5566;
+}
+QPushButton#viewerPrev:focus, QPushButton#viewerNext:focus {
+    border: 2px solid #5b9cff; padding: 0 0 4px 0;
+}
 QPushButton#viewerPrev:disabled, QPushButton#viewerNext:disabled {
-    background: #191c21; color: #626b79; border-color: #2b313a;
+    background: rgba(18, 20, 24, 190); color: #59626f;
+    border-color: rgba(255, 255, 255, 18);
 }
 """
 
@@ -1727,6 +1735,18 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         meta.addWidget(self._likes_label, 0, Qt.AlignVCenter)
         meta.addStretch(1)
         left.addLayout(meta)
+        # Left-hand close button, mirroring the traditional top-right ×.
+        # Both close buttons live in the header on the panel's left/right edges.
+        self._close_left_btn = QPushButton("×", self._header)
+        self._close_left_btn.setObjectName("viewerCloseLeft")
+        self._close_left_btn.setFixedSize(36, 36)
+        self._close_left_btn.setCursor(Qt.PointingHandCursor)
+        self._close_left_btn.setAutoDefault(False)
+        self._close_left_btn.setDefault(False)
+        self._close_left_btn.setToolTip("关闭 (Esc)")
+        self._close_left_btn.setAccessibleName("关闭图片查看器（左上）")
+        self._close_left_btn.setAccessibleDescription("关闭 (Esc)")
+        hl.addWidget(self._close_left_btn, 0, Qt.AlignVCenter)
         hl.addLayout(left, 1)
 
         self._counter_label = QLabel("", self._header)
@@ -1759,6 +1779,7 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         self._copy_link_btn.clicked.connect(self.copy_current_link)
         self._copy_image_btn.clicked.connect(self.copy_current_image)
         self._open_post_btn.clicked.connect(self.open_original)
+        self._close_left_btn.clicked.connect(self.close_viewer)
         self._close_btn.clicked.connect(self.close_viewer)
 
         root.addWidget(self._header, 0)
@@ -1824,6 +1845,18 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         self._fit_width_btn.clicked.connect(self.fit_width)
         self._stage.set_zoom_bar(self._zoom_bar)
 
+        # Floating arrows: children of the media area (stage + video share the
+        # same geometry) so they sit over the left/right edges at mid-height,
+        # stay clear of the header, close buttons and the bottom zoom toolbar,
+        # and keep working while a video work is displayed.
+        self._prev_btn = self._nav_btn("‹", "viewerPrev", "上一张 (←)", self._media_stack, "上一张")
+        self._next_btn = self._nav_btn("›", "viewerNext", "下一张 (→)", self._media_stack, "下一张")
+        self._prev_btn.clicked.connect(self._on_prev_clicked)
+        self._next_btn.clicked.connect(self._on_next_clicked)
+        self._prev_btn.setEnabled(False)
+        self._next_btn.setEnabled(False)
+        self._media_stack.currentChanged.connect(lambda _i: self._reposition_nav_buttons())
+
         # ---- bottom thumbnail strip
         self._bottom = QWidget(self)
         self._bottom.setObjectName("viewerBottom")
@@ -1840,33 +1873,24 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
         cap.addWidget(self._strip_title)
         cap.addWidget(self._strip_hint)
         cap.addStretch(1)
-        # Visible prev/next pills sit on the right of the thumbnail caption row.
-        # Keeping them in this layout (instead of over the image) guarantees they
-        # never cover the picture or the header's close button at 1440/960 widths.
-        self._prev_btn = self._nav_btn("‹ 上一张", "viewerPrev", "上一张 (←)", self._bottom)
-        self._next_btn = self._nav_btn("下一张 ›", "viewerNext", "下一张 (→)", self._bottom)
-        self._prev_btn.clicked.connect(self._on_prev_clicked)
-        self._next_btn.clicked.connect(self._on_next_clicked)
-        self._prev_btn.setEnabled(False)
-        self._next_btn.setEnabled(False)
-        cap.addWidget(self._prev_btn, 0, Qt.AlignVCenter)
-        cap.addWidget(self._next_btn, 0, Qt.AlignVCenter)
+        # The caption row only carries "鸟瞰图" + hint now; navigation lives as
+        # floating arrows over the stage, so nothing from the old button pair
+        # remains (or reserves space) in the bottom area.
         bl.addLayout(cap)
         self._strip = _ThumbStrip(self._bottom)
         self._strip.setFixedHeight(100)
         bl.addWidget(self._strip)
         root.addWidget(self._bottom, 0)
 
-    def _nav_btn(self, text: str, name: str, tip: str, parent) -> QPushButton:
+    def _nav_btn(self, text: str, name: str, tip: str, parent, accessible_name: str = "") -> QPushButton:
         b = QPushButton(text, parent)
         b.setObjectName(name)
-        b.setFixedHeight(34)
-        b.setMinimumWidth(92)
+        b.setFixedSize(46, 46)
         b.setCursor(Qt.PointingHandCursor)
         b.setAutoDefault(False)
         b.setDefault(False)
         b.setToolTip(tip)
-        b.setAccessibleName(text)
+        b.setAccessibleName(accessible_name or text)
         b.setAccessibleDescription(tip)
         b.setFocusPolicy(Qt.TabFocus)
         b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -2078,6 +2102,43 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
             self._next_btn.setToolTip("下一张 (→)" if can_next else "已经是最后一张")
             self._prev_btn.setAccessibleDescription(self._prev_btn.toolTip())
             self._next_btn.setAccessibleDescription(self._next_btn.toolTip())
+        except Exception:
+            pass
+        self._reposition_nav_buttons()
+
+    def _reposition_nav_buttons(self) -> None:
+        """Place floating arrows at left/right mid-height of the media area.
+
+        The buttons are direct children of the media stack (same geometry as
+        the image stage / video panel), so they can sit over the picture edges
+        without ever entering the header or the bottom thumbnail area. The
+        horizontal inset keeps them on top of the rounded stage; vertically
+        they are centred and, for pathologically short windows, clamped above
+        the floating zoom toolbar.
+        """
+        if not hasattr(self, "_prev_btn") or not hasattr(self, "_next_btn"):
+            return
+        try:
+            media = self._media_stack
+            w, h = media.width(), media.height()
+            if w <= 0 or h <= 0:
+                return
+            bw = self._prev_btn.width() or 46
+            bh = self._prev_btn.height() or 46
+            inset = 18 if w >= 720 else 10
+            y = max(6, (h - bh) // 2)
+            zoom = getattr(self, "_zoom_bar", None)
+            if zoom is not None and zoom.isVisible() and self._stage.isVisible():
+                try:
+                    ztop = zoom.mapTo(media, QPoint(0, 0)).y()
+                    if y + bh + 8 > ztop:
+                        y = max(6, ztop - bh - 10)
+                except Exception:
+                    pass
+            self._prev_btn.move(inset, y)
+            self._next_btn.move(max(inset, w - inset - bw), y)
+            self._prev_btn.raise_()
+            self._next_btn.raise_()
         except Exception:
             pass
 
@@ -3113,6 +3174,7 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
             return
         self._strip.scroll_to_index(self._index, center=True)
         self._load_visible_thumbs()
+        self._reposition_nav_buttons()
         try:
             if self.is_video_current():
                 self._video_panel.setFocus(Qt.OtherFocusReason)
@@ -3128,6 +3190,7 @@ class ImageViewerDialog(_ImageViewerDialogImpl):
             self._reposition_toast()
         except Exception:
             pass
+        self._reposition_nav_buttons()
 
     def close_viewer(self) -> None:
         if self._closed:

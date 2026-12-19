@@ -1,7 +1,9 @@
-# Qt 桌面版需求矩阵独立审计（2026-12-19，最终版；含第 12 轮最终复核）
+# Qt 桌面版需求矩阵独立审计（2026-12-19，最终版；含第 12 轮与第 28 轮最终复核）
 
-> **最新终态（14:45，Asia/Shanghai，第 12 轮独立复核）**：在真实 8788（PID **46964**、462 位、generated 12:12:45）与最终在盘源码上，**N01–N10 + N00 新矩阵 95/95 PASS、0 FAIL、0 errors、0 monitor flash、29 张 1440×900 截图**；隔离 8817 副本后端写路径 **17/17 PASS**（ArtStation 后端归一化、DSH manual 保护，真实 data 6 文件 sha256 前后一致）；owner 脚本 `tools/verify_new_round_qt.py --mode real` 独立复跑 **27/27 PASS**。**最终结论以本节下方 §13 为准**；§0–§12 为 10:05–12:02 的 task-21 历史审计正文（其 34 项旧矩阵/结论保留作对照，不再代表第 12 轮后的最新状态）。真实网络抓取、真实 Eagle 写、真实账号登录仍未执行（详见 §13.6）。
+> **最新终态（17:35，Asia/Shanghai，第 28 轮最终独立复核 + task-39 进度轮询复跑）**：在真实 8788（PID **41160**，17:26 只读快照：462 位 / 分类 365+97 / following 679+87 failed / Eagle 860+3 linked）与冻结源码（`artist_dialog.py` 16:50:51，sha256 `c48d10ea…504`；`detail_parts.py` 13:48:18；`folder_rail.py` 16:20:23）上，`data/logs/_nfqa_audit_round28_v2.py` 17:06:17 真 Windows QPA 自建 Qt 窗口独立完成 **N01–N10 + N00 = 95/95 PASS、0 FAIL、0 errors、0 monitor flash、29 张 1440×900 截图**；隔离副本真实 HTTP 写路径 **R10 = 21/21 PASS**（8817 克隆副本 + 8818 mock Eagle；真实 10 文件 sha256 前后一致、PID 41160 不变、副本已清理）；owner 进度/轮询套件 `tools/test_qt_artist_dialog_progress.py` 由 QA 独立在 offscreen + in-memory Fake 重跑 **263/263 PASS、RC=0**。中间跑 91/4（round28）与 21 项 R10 的 17/4 均为测试脚本口径/断言修正，已在 17:06:17 / 17:22:56 重跑转绿，**不是产品失败**。**最新最终口径以 §14 为准；§13 是第 12 轮（14:45，PID 46964/Qt 46052）的历史最终记录，保留追溯；§0–§12 是 task-21 历史正文。** 真实网络抓取、真实 Eagle 写/同步、真实账号登录、真实关注重试仍未执行；34 项历史需求矩阵截至 17:30 状态/计数不变（通过 25 / 部分 4 / 未通过 0 / 进行中 0 / 未验证 4 / 不适用 1）；真实写/外部站点等边界详见 §14.5。
 
+> **以下为 task-21 历史元数据（10:05–12:02）；第 28 轮最新任务的被测快照、来源、写入边界与证据见 §14 开头及 §14.5–14.6。**
+>
 > 审计任务：共享任务 **task-21**「Qt 需求矩阵独立审计（只读）：找未落地/回归/未验证项」。  
 > 审计人：`new-features-qa`（独立验收；未修改任何产品代码、真实 `data/**` 或真实 Eagle）。  
 > 审计窗口：**2026-12-19 10:05–11:56（Asia/Shanghai）**；报告 11:58 落盘，**12:02 追记** owner `eagle-dev` 12:01 对 PID3036 的只读 dry-run 端到端结果（不改矩阵）。初轮 10:05–10:57 发现 1 个 P1 回归（代表作位置）和分类/DSH 未收尾；**11:10–11:56 按 Lead 11:05/11:47 最终门禁独立复核**：G1/G2 均已转绿，审计中发现的 DSH 完成 toast 误报已修复并复验。  
@@ -11,6 +13,8 @@
 ---
 
 ## 0. 一句话结论
+
+> **口径备注（17:35 更新）**：以下是 task-21 历史审计（10:05–12:02）的结论与 34 项矩阵；其中“最终”指当时 task-21 终态。截至第 28 轮复核（17:35），34 项状态/计数保持不变（通过 25 / 部分 4 / 未通过 0 / 进行中 0 / 未验证 4 / 不适用 1），另增第 28 轮独立检查 95/95、R10 隔离写路径 21/21、进度/轮询套件 263/263，详见 **§14**。
 
 **最终无开放 P0/P1 缺口，审计通过（保留 P2 未验证/能力限制与 P3 数据卫生项）。** 34 项需求矩阵最终为：**通过 25 / 部分 4 / 未通过 0 / 进行中 0 / 未验证 4 / 不适用 1**。
 
@@ -143,7 +147,9 @@
 
 ---
 
-## 4. 逐条需求矩阵（34 项，最终）
+## 4. 逐条需求矩阵（34 项，task-21 最终；截至 17:30 状态未变）
+
+> **最新更新（17:30）**：本轮新增/修复（G1 代表作左栏、G2/DSh、T-PARSE、task-39 进度轮询、task-40 文件夹树、task-41 Eagle 提速/结构规划等）经复测后，本 34 项逐条状态/计数保持不变：通过 25 / 部分 4（R15、R19、R28、R29）/ 未通过 0 / 进行中 0 / 未验证 4（R02、R22、R25、R31）/ 不适用 1（R04）。最新一轮独立检查矩阵、R10 隔离写路径与新增反馈证据见 **§14**；§14.1 给出最终矩阵汇总。
 
 > 状态：**通过 / 部分 / 未通过 / 进行中 / 未验证 / 不适用**。“通过（证据核验）”或“通过（只读 + 证据）”表示有本轮只读实测或 owner 自动化/真实运行/截图日志核验，不等同于真实写/真实外网已验；边界见 §5。
 
@@ -234,9 +240,11 @@
 
 ---
 
-## 13. 第 12 轮最终独立复核（14:20–14:50，N01–N10 新矩阵；最终口径）
+## 13. 第 12 轮独立复核（14:20–14:50，N01–N10 新矩阵；上一轮，历史口径，已被 §14 取代）
 
-> 本节由 `new-features-qa` 在 Lead 14:16–14:43 的最终运行时指令下完成。**§13 取代 §0–§12 的旧 R01–R34 状态作为交付终版**；旧章节保留用于追溯 10:05–12:02 的修复历史与证据。行文中的编号均为检查 ID，逐项 `desc/detail` 在 `data/logs/_nfqa_qt_round26.json`。
+> **历史记录（第 12 轮，14:20–14:50）**：本节是当时在 PID 46964 / Qt 46052 上的最终独立复核口径（95/95、隔离 17/17、owner 27/27）；**现已被第 28 轮 §14 取代（PID 41160 / Qt 39028，17:04–17:35）**，保留用于追溯。§13 仅代表第 12 轮的历史验证，不得单独引用为最新运行态。
+>
+> 本节由 `new-features-qa` 在 Lead 14:16–14:43 的运行时指令下完成；旧章节 §0–§12 保留用于追溯 10:05–12:02 的修复历史与证据。行文中的编号均为检查 ID，逐项 `desc/detail` 在 `data/logs/_nfqa_qt_round26.json`。
 
 ### 13.1 被测快照与边界
 
@@ -312,4 +320,72 @@
 
 **第 12 轮最终独立复核通过：N01–N10 + N00 = 95/95 PASS，0 FAIL，0 errors，0 monitor flash；隔离后端写路径 17/17 PASS；owner core 脚本 27/27 PASS；真实 data/Eagle 未被本审计写入；开放 P0/P1 = 0。** 无需再派单修复本轮问题；仅保留 §13.6 的真实边界与未覆盖项。此前历史轮发现的 G1/G2/G3/DSH manual 保护等均已在本轮最终源码上由独立检查通过；本轮无新增产品缺陷（N04 两处失败纯属 QA 断言，已重跑转绿）。
 
-*报告最终版生成/更新：2026-12-19 11:56（Asia/Shanghai）。历史初版 10:47/追记 10:57 已被本最终版取代；**第 12 轮最终复核追记于 2026-12-19 14:50**；§0–§12 为 task-21 历史正文，最新口径见 §13。修复前证据保留在 `requirements-audit/` 根目录用于对照。真实 data 仍会随用户操作变化；所有数量为报告时点快照。*
+## 14. 第 28 轮最终独立复核（17:04–17:35，N01–N10 95 项 + R10 隔离写路径 + task-39 进度轮询复跑；最新最终口径）
+
+> 由 `new-features-qa` 独立完成。**§14 是最新最终口径，取代 §13；§0–§12 为 task-21 历史正文，§13 为第 12 轮历史记录。** 本轮只写本报告与 QA 自己的日志/截图；真实 8788 仅只读 GET，真实 `data/**` 与 Eagle 未写，未重启/停止真实服务、用户桌面或真实 Qt 进程。所有数字为 2026-12-19 17:04–17:35（Asia/Shanghai）时点快照。
+
+### 14.1 最终结论与最终矩阵
+
+**第 28 轮最终独立验收通过；在本轮独立覆盖范围内，开放 P0/P1 = 0。** 真实只读 + 自建真 Windows QPA Qt 窗口（1440×900）的 N01–N10 + N00 为 **95/95 PASS、0 FAIL、0 errors、0 monitor flash**；隔离副本真实 HTTP 写路径 R10 为 **21/21 PASS**（真实库与 mock Eagle 零写入）；独立复跑 task-39 进度/轮询/重试/取消/不覆盖已有目标套件为 **263/263 PASS**。34 项历史需求矩阵截至 17:30 状态/计数保持不变（见下）。
+
+| 矩阵/检查 | 通过 | 部分 | 未通过 | 进行中 | 未验证 | 不适用/其他 | 合计 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| task-21 需求矩阵（R01–R34，包含早期/中轮证据） | 25 | 4 | 0 | 0 | 4 | 1（不适用） | 34 |
+| 第 28 轮独立 N01–N10 + N00（本 QA，17:06:17） | 95 | 0 | 0 | — | 0 | 0（errors=0、monitor_flash=0） | 95 |
+| 第 28 轮 R10 隔离真实 HTTP 写路径（本 QA，17:22:56） | 21 | 0 | 0 | — | 0 | — | 21 |
+| task-39 进度/轮询套件（QA 独立 offscreen + Fake 复跑，17:27:24） | 263 | 0 | 0 | — | 0 | — | 263 |
+
+- **34 项状态不变**：通过 25 项；**部分 4 项** = R15（侧栏恒宽+自适应列；本 QA 独立轮仅 1440×900，未独立升格 960/2560 与缩放极限）、R19（原生视频仍失败、ffmpeg→GIF 回退可用）、R28/R29（扩展真实登录/采集未验）；**未验证 4 项** = R02（exe/taskbar 独立启动未验）、R22（真实 Eagle 写/同步）、R25（真实关注失败重抓）、R31（真实账号登录）；不适用 1 项 = R04（旧 Web 专属）。§14.3 的 R10 是 round-28 隔离写检查 ID，**不是** §4 的 R10 需求行。
+- **G/I/J 与 task-40/41 等专项（队友/owner 证据，非本 QA 独立重跑）**：docs-qa 17:10 汇总的 iso-e2e G 59/59、I 45/45、J 10/10、R10(iso-e2e) 12/12、E 7/7，以及 visual-qa 960/1440/2560（143/143、143/143、142/142）、window-auditor 182/0、cate-frontend progress 263/0、new-round 205/0、旧 dialog 287/0 等均为对应 owner/队友报告；本 QA 独立复跑的只有 §14.2 的 95 项、§14.3 的 21 项、§14.4 的 263 项。**本 QA 的 34 项单列状态不因队友证据直接变更**；真实库写/外网/登录仍按下表边界保留。
+
+### 14.2 独立 N01–N10 + N00 = 95/95（17:04:55–17:06:17）
+
+- **脚本/证据**：`data/logs/_nfqa_audit_round28_v2.py`（76,192 B；sha256 `cf215916…5684`）、`data/logs/_nfqa_qt_round28_v2.json`（43,604 B，generated_at `2026-12-19 17:06:17`）、`data/logs/_nfqa_qt_round28_v2.stdout.log`（21,819 B）。JSON：`summary.total=95/pass=95/fail=0/errors=0/screens=29/monitor_flash=0`；真实 `Po2y` 597 作品 / 6 代表作 / Eagle 860 夹 / linked 3。
+- **分项矩阵**：N01 嵌入详情/返回 6/6；N02 三栏/代表作 9/9；N03 图片查看器首/下/末/关闭 9/9；N04 爬虫目标/校验/平台抓取/全量保存/失败 16/16；N05 Eagle 只读弹窗/搜索/选择/绑定/解绑/错误回滚 14/14；N06 分类 tabs/二级/搜索/收藏夹/空态/爬取过滤 10/10；N07 目标保存/错误 6/6；N08 分类标签/单组细分/DSH done/关闭 14/14；N09 键盘翻页/Home/Esc 5/5；N10 爬虫作品查看器 5/5；N00 全流程后栈空/仅主窗/无异常 1/1。
+- **窗口与边界**：本轮使用本 QA 进程自建 Qt `MainWindow`（真 Windows QPA，`platform=windows`，截图实际 1440×900，全部来自 `MainWindow` grab），不操作/不关闭用户 Qt PID 39028，也不把用户窗口截图冒充本轮证据；`visibleTop` 仅统计本进程 own 顶层，全程 `monitor_flash=0`。真实 8788 只读，写动作全部经 Fake/`RecApi` 拦截（N04/N05/N07/N08），不开真实浏览器/外链、不登录账号。
+- **截图**：29 张本 QA 证据位于 `app/screenshots/qt/requirements-audit/round28/`（`nfqa_n01_*`、`nfqa_n02_*`、`nfqa_n03_*`、`nfqa_n04_*`、`nfqa_n05_*`、`nfqa_n06_*`、`nfqa_n07_*`、`nfqa_n08_*`、`nfqa_n09_*`、`nfqa_n10_*`）；文件名/实际尺寸记于 JSON `screens`/`notes`，与 owner 的 `app/screenshots/qt/new-round/` 分开。N08 单组「细分标签」21 chips + 自定义标签框/保存/回滚截图可见；N05 真实 Eagle 弹窗与 Fake 绑定/解绑/回滚截图可见；N03/N10 真实查看器计数为动态三位（如 `001 / 597`、`002 / 597`）。
+- **中间跑说明**：首跑 91/4（N08 对实时旧分类假阴性、N10 计数 `01` vs `001` 文案）及早期脚本问题均为测试口径，修正后 v2 95/95；**首跑 91/4 不得引为产品失败或当前状态**。§13 的 14:45 第 12 轮 95/95（PID 46964/Qt 46052）为历史，数据/进程已变化。
+
+### 14.3 R10 隔离副本真实 HTTP 写路径：21/21（17:22:56）
+
+- **隔离环境与真实性**：从真实只读 `8788`（PID 41160）复制 curated/imported/raw/folders/state 等至 `data/logs/_nfqa_qt_r28_iso/data`，在 **8817** 启动独立真实 `app/server.py`；**8818** 为本地 mock Eagle。真实 8788 只发 GET `/api/health` 与 `/api/artists/pixiv_114638697`；`PATCH`/`POST` 与任何 crafter 写均只到 8817 克隆；mock Eagle 请求 `[]`、零真实 Eagle 写；未触真实 user Chrome/账号/外网。驱动 `data/logs/_nfqa_qt_round28_r10.py`（sha256 `3245a7c2…470c`）在 17:22:50–17:22:55 执行，**17:22:56 RC=0、summary total=21/pass=21/fail=0**。
+- **验证的操作（全部经真实 HTTP，仅隔离副本落盘）**：
+  1. **分类/风格 PATCH**（R10-02）：`{main_tag:'穿搭', sub_tags:[' 人物插画 ','日系','QA验收标签','人物插画'], style_tags:['厚涂','QA风格','厚涂']}` → 200；响应 `folder_id='f_root_outfit'`（主分类驱动文件夹），raw baseline 该字段为 `None`（隐式 baseline）；sub/style trim、去重、规矩化、manual/镜像与备份文件、`.bak` 状态均按契约，故 R10-02 通过。
+  2. **新建子夹**（R10-03）：`POST /api/folders {"name":"QA-R28-隔离子夹","parent_id":"f_root_artist"}` → **201 Created**（不是 200）；新夹动态 id 不在 fresh clone 的 `folders_before`；fresh clone 每次完全重建，无同名残留。
+  3. **移动到子夹**（R10-04）：`PATCH {"folder_id": <l2>}` → 200；`folder_id=l2`、`main_tag/category=插画师`、`classified_by=manual`；folders 根 `item=361`（基线 362-1）、`desc=365`（子夹移动不改变根后代数）、l2 `item=1, desc=1`；所以 root desc 期望为基线不变。
+  4. **移回未分类**（R10-05）：`PATCH {"folder_id": ""}` → 200；`folder_id=''`、`main_tag=未分类`、`classified_by=manual`；根 `item=361`（基线-1）、`desc=364`（从子夹移除后根后代数基线-1）、l2 `0/0`。
+  5. **非法值/回滚/残留**：6 个非法 PATCH 均 400 对应错误码；R10-07 写回后残留键仅 `classified_by`、`folder_id`（手动元数据/表示，无编辑字段残留）；R10-08 全部被跟踪的 13 个文件恢复至隔离基线（curated/imported 快照与镜像及 `.bak`、folders/eagle/classify 等），clone 状态回到隔离开始前；`clone_removed_after_pass=true`，8817/8818 已停，临时副本 `_nfqa_qt_r28_iso` 已清理。
+- **真实库守卫（证明未写真实 data）**：`data/logs/_nfqa_qt_round28_r10_real_guard_start.json`（17:22:50.109，`real_health_pid=41160`）与 `..._end.json`（17:22:55.990，PID 仍 41160）各 10 个真实文件 sha256；`changed_vs_start` 全部 `false`（curated/artists.json + .bak、imported/artists.json + .bak、folders.json + .bak、settings.json、following_inbox.json、eagle_state.json、classify_state.json）。JSON `evidence.real_changed_vs_start` 同上；`evidence.mock_eagle_requests=[]`；非 GET 请求只发往 127.0.0.1:8817。
+- **R10 脚本迭代说明**：早期 driver `.body` 取值 bug、以及 21 项版本首轮 `17 pass/4 fail`（R10-02 raw 隐式 folder、R10-03 POST 201、R10-04 root desc 不变、R10-05 移出后 desc-1）均为**测试断言与真实响应字段/子树语义不符**，只改 QA driver；17:22:56 的 JSON 为唯一有效 R10 结论。**不是产品失败，不记缺陷，也无需 owner 动作；不得把中间 17/4 引为当前失败。**
+- **证据**：`_nfqa_qt_round28_r10.json`（32,876 B）、`_nfqa_qt_round28_r10.stdout.log`（11,585 B）、`_nfqa_qt_round28_r10_real_guard_start.json`、`..._end.json`、`_nfqa_qt_round28_r10_server.log`；隔离请求/响应摘要、rollback 字段、`metrics` 见 JSON `evidence`/`checks`。
+
+### 14.4 task-39 进度轮询独立复跑与新增反馈边界
+
+- **进度/轮询/重试/取消套件独立复跑（17:26:23–17:27:24）**：本 QA 用 `QT_QPA_PLATFORM=offscreen python -X utf8 tools/test_qt_artist_dialog_progress.py > data/logs/_nfqa_qt_task39_progress.log 2>&1` 实跑，**RC=0、263 个 PASS、0 FAIL**（`ALL TASK-39 PROGRESS/POLLING CHECKS PASSED: 263`）。脚本自述 offscreen + in-memory FakeAPI，不接 socket/真实服务/真实 data/Eagle；覆盖抓取进度可见/阶段文本、轻量轮询不整页重建、失败重试与取消、进度恢复、已有目标不覆盖且不标 dirty、非数字 Pixiv handle 自动填且不触发 PATCH 等。该套件使用 Fake API：**验证的是 Qt 前端进度/轮询状态机，不等同真实账号网络抓取**；真实只读 `tools/verify_task39_real.py` 的 owner 19/0（20 reads、mutations=0，16:54）属 owner 证据，本 QA 未独立复跑。复跑日志保存于 QA scope；脚本会写 owner 输出目录 `app/screenshots/qt/task39`（同名截图更新，不计入本 QA 的 29 张独立截图）。
+- **冻结源码/测试证据对应**：`qt_app/widgets/artist_dialog.py` 16:50:51，sha256 `c48d10eab14c50591c3651d356b593fc8feb2bb5cc761320b8ee988b2885e504`（与 docs-qa 冻结版一致，QA 独立计算）；`detail_parts.py` sha256 `d0b00f70…c1a4`；`app/server.py` sha256 `62f389a6…91dd`（15:39:05）。新版轮询包仍以真实只读+Fake 为主；本报告不替代真实抓取验证。
+- **task-40 文件夹树**（根级/子级 +、拖拽重挂/重排、行内双击重命名、三级缩进、包含子文件夹收藏）：docs-qa 17:10 汇总 owner `test_qt_folder_tree_new_round.py` 45/0、window-auditor `test_qt_folder_tree.py` 120/0、`test_qt_category_filter.py` 238/0，以及截图 `app/screenshots/qt/task28/`；本 QA 本轮 95 项包含原有收藏夹控件与布局检查，但**未独立重跑上述新交互套件/未真实拖拽或重命名真实收藏夹**，不把这些 owner 结果写成自己独立实测；也不改变 34 项矩阵计数。
+- **task-41 Eagle 提速/结构同步**：eagle-dev 的 mock benchmark（80 items/2 位，workers=1 首轮 12.85s → workers=4 3.785s，约 3.39×）、`unittest tools.test_eagle_link tools.test_eagle_tree_sync` 34 tests OK、结构 dry-run 计划 create 9（local 8+root1）、rename/move/adopt/noop/conflict/orphans 0、`applied=false`、真实 Eagle 只读未写；这些是 owner 证据，**本 QA 未独立重跑 benchmark/树同步**；真实 Eagle 结构/图片写入仍未执行（R22 仍未验证）。本 QA 的 N05 只验证只读 860 夹弹窗、870/过滤选择与 Fake 绑定/解绑/回滚。
+- **G/I/J/E 隔离专项**：docs-qa 17:10 汇总的 iso-e2e G 真 Qt 59/59（12/12 非数字自动填）、I 45/45、J 10/10、E 7/7 等为对应队友报告，本 QA 未独立重跑；本 QA 只独立重跑 §14.2 的 95 项、§14.3 的 21 项、本节进度套件 263 项。G/I/J 不新增/减少 34 项单列状态。
+
+### 14.5 明确未覆盖 / 风险边界（不得读作已真实执行）
+
+1. **真实写/真实外部站点未执行**：真实 8788 全程只读；真实 Eagle 绑定/解绑/同步/结构同步/图片修复写入均未执行；真实关注失败重抓、真实爬虫网络抓取、真实社交账号登录/验证码未执行。R10 的全部写仅发生在 8817 隔离克隆 + 8818 mock Eagle；真实库守卫仅覆盖 17:22:50–17:22:55 的 10 文件（不能排除用户/调度器在窗口外的写入）。
+2. **真实 Qt 进程边界**：用户真实新版 Qt PID 39028（16:59:11 exe）未被本 QA 操作、关闭或截图；本轮 95 项来自独立进程 MainWindow（真 Windows QPA，1440×900）。本 QA 独立轮未重拍 960/2560 或真机缩放；docs-qa/visual-qa 的 960/1440/2560 143/143、143/143、142/142 是其独立结果，本报告不冒充。R15 仍按“部分（2560/缩放极限独立复测边界）”保留；R02 exe/taskbar 仍未验证。
+3. **DSH/视频/早期边界**：DSH 只读打开真实 done 对话框（不触发 POST）；真实 run `20261219-105540-4048e3` 171/171、written 74、unclassified_kept 97、failed 0 为用户/owner 既有完成结果，本 QA 未重跑 DSH。原生 `.webm/.mp4` 限制与 ffmpeg→GIF 回退、`.webp`/R18/data hygiene 等历史边界不变（R19 仍部分）。真实关注失败重试/真实登录/真实 Eagle 写等见 R22/R25/R31。
+4. **动态数据**：17:26:05 只读快照（PID 41160、462 位、generated 12:12:45、分类 365+97、missing_subtags 0、following 679/failed 87、Eagle 860/linked 3、folders 8）与 17:04–17:06 轮之间的用户操作可能变化；所有数量为时点快照，不作固定断言。真实 data 在 17:26 前也可能被用户/其他进程改变，本 QA 只对 §14.3 的守卫窗口及自身操作负责。
+
+### 14.6 本轮最终证据清单
+
+- **N01–N10 独立证据**：`data/logs/_nfqa_audit_round28_v2.py`；`data/logs/_nfqa_qt_round28_v2.json`（43,604 B，17:06:17）；`data/logs/_nfqa_qt_round28_v2.stdout.log`（21,819 B）；`app/screenshots/qt/requirements-audit/round28/` 下 29 张 `nfqa_*.png`（1440×900，实际尺寸/清单见 JSON）。
+- **R10 隔离写路径证据**：`data/logs/_nfqa_qt_round28_r10.py`；`data/logs/_nfqa_qt_round28_r10.json`（32,876 B，17:22:56，21/21）；`data/logs/_nfqa_qt_round28_r10.stdout.log`；`data/logs/_nfqa_qt_round28_r10_real_guard_start.json` / `..._end.json`；`data/logs/_nfqa_qt_round28_r10_server.log`。
+- **进度轮询独立复跑证据**：`data/logs/_nfqa_qt_task39_progress.log`（17:27:24，RC=0，263 PASS/0 FAIL）；被复跑脚本 `tools/test_qt_artist_dialog_progress.py`（16:39:58，37,594 B）。
+- **文档/队友/真实状态证据**：`README.md` 17:12、`docs/qt-verification.md` 17:16 的 17:10 最新一轮口径；docs-qa 17:20/17:35 消息；本 QA 17:26:05 只读 health/categories/classify/following/eagle/folders/detail 快照；`docs/qt-requirements-audit.md` 本报告（17:35 更新）。
+- **历史保留**：`app/screenshots/qt/requirements-audit/` 根与 `round27/` 的 task-21/第 12 轮证据、`app/screenshots/qt/new-round/` 的 owner 证据均未删除；早期 `data/logs/_nfqa_*` 保留供对照。
+
+### 14.7 结论
+
+**第 28 轮最终独立复核通过：N01–N10 + N00 = 95/95 PASS，0 FAIL，0 errors，0 monitor flash（29 张 1440×900 截图）；R10 隔离真实 HTTP 写路径 21/21 PASS，真实 10 文件前后一致、mock Eagle 零写入、PID 41160 未变、隔离副本已清理；task-39 进度/轮询套件 263/263 PASS（offscreen + Fake）。** 34 项需求矩阵截至 17:30 保持 **通过 25 / 部分 4 / 未通过 0 / 进行中 0 / 未验证 4 / 不适用 1**，本轮未发现需转派的新产品缺陷（91/4、17/4、17/17 等中间数字均为脚本迭代，已由 95/95 与 21/21 最终记录取代）；新增/历史真实写、真实账号登录、真实外网抓取、真实 Eagle 写/结构同步、真实 Qt 桌面操作、960/2560 独立重拍等边界见 §14.5，不得写成已真实验证。
+
+*报告更新：2026-12-19 17:35（Asia/Shanghai）。最新最终口径以 §14 为准；§13（第 12 轮，14:50，PID46964/Qt46052）为历史，§0–§12 为 task-21 历史正文。所有数量均为报告时点快照，真实 data 会随用户操作变化。*
+
+*报告最终版生成/更新：2026-12-19 17:35（Asia/Shanghai）。**最新第 28 轮最终独立复核见 §14（17:06:17 95/95、17:22:56 R10 21/21、task-39 进度 263/263；真实 8788 PID 41160 只读）**；§13 为第 12 轮历史口径（14:50，PID 46964/Qt 46052），§0–§12 为 task-21 历史正文。修复前/中间证据保留用于对照；真实 data/Eagle 未被本 QA 写入，真实网络抓取、真实 Eagle 写/同步、真实账号登录仍未执行。所有数量为报告时点快照。*

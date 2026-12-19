@@ -34,6 +34,11 @@ from typing import Any
 
 import requests
 
+try:  # task-55：全站最小请求间隔
+    import crawl_policy as _crawl_policy
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawl_policy as _crawl_policy
+
 __all__ = ["crawl_artstation", "crawl_bilibili"]
 
 
@@ -173,6 +178,7 @@ def _get_json(url: str, headers: Mapping[str, str]) -> tuple[Any, int, str, str]
     """GET JSON；返回 (payload, HTTP status, transport error, content-type)。"""
     response = None
     try:
+        _crawl_policy.wait_for_slot(url)
         response = requests.get(url, headers=dict(headers), timeout=_HTTP_TIMEOUT)
     except Exception as exc:  # requests.RequestException 及连接层异常
         return None, 0, _brief_exc(exc), ""
@@ -397,6 +403,7 @@ def _download_image(
         tmp_path: str | None = None
         try:
             try:
+                _crawl_policy.wait_for_slot(url)
                 response = requests.get(url, headers=dict(headers), timeout=_HTTP_TIMEOUT, stream=True)
             except Exception as exc:
                 raise _ImageError("网络错误：%s" % _brief_exc(exc), retryable=True)
@@ -677,6 +684,44 @@ def _artstation_author(project: Mapping[str, Any], username: str) -> str:
     return username
 
 
+def _artstation_asset_urls(project: Mapping[str, Any]) -> list[str]:
+    """尽量从项目 assets 中提取可下载的插图 URL（列表接口有 assets 时生效）。
+
+    ArtStation 列表接口通常只给 cover；部分接口会附带 assets。这里只接受
+    image 资产，忽略视频/3D/PSD 等非图片资产，保持按原顺序去重。
+    """
+    assets = project.get("assets")
+    if not isinstance(assets, list):
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+    for asset in assets:
+        if not isinstance(asset, Mapping):
+            continue
+        asset_type = str(asset.get("asset_type") or "").strip().lower()
+        if asset_type and "image" not in asset_type:
+            continue
+        raw = ""
+        for key in ("image_url", "url"):
+            candidate = asset.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                raw = candidate
+                break
+        if not raw:
+            image_block = asset.get("image")
+            if isinstance(image_block, Mapping):
+                for key in ("original", "large", "medium", "small", "url"):
+                    candidate = image_block.get(key)
+                    if isinstance(candidate, str) and candidate.strip():
+                        raw = candidate
+                        break
+        url = _artstation_upgrade_cover_url(_artstation_absolute_url(raw))
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
 def _artstation_status_error(username: str, page: int, status: int, content_type: str = "") -> str:
     hint = ""
     if status == 404:
@@ -790,30 +835,57 @@ def crawl_artstation(client, targets, artist_id, media_dir, safe_mode=True, limi
                 assets_count = _to_int(project.get("assets_count"), 1)
                 if assets_count < 1:
                     assets_count = 1
-                candidates.append(
-                    {
-                        "key": "artstation_%s" % hash_raw,
-                        "work_id": hash_raw,
-                        "source": "artstation",
-                        "title": work_title,
-                        "url": permalink,
-                        "original_url": cover_url,
-                        "author": _artstation_author(project, username),
-                        "tags": _normalize_tags(project.get("tag_list")),
-                        "created_at": created_at,
-                        "rating": rating,
-                        "likes": _to_int(project.get("likes_count")),
-                        "width": width,
-                        "height": height,
-                        "page_count": 1,
-                        "media_index": 1,
-                        "hash_id": hash_raw,
-                        "project_id": str(project.get("id") or ""),
-                        "assets_count": assets_count,
-                        "_image_url": cover_url,
-                        "_download_headers": dict(_ARTSTATION_IMAGE_HEADERS),
-                    }
-                )
+                # 多图项目（assets_count>1）：若列表/详情 payload 带 assets 图片数组，
+                # 按页展开下载；否则只能取封面，但仍携带 album 元数据供后续重抓补全。
+                asset_urls = _artstation_asset_urls(project)
+                image_urls = [cover_url]
+                for url in asset_urls:
+                    if url != cover_url and url not in image_urls:
+                        image_urls.append(url)
+                # 将封面排到第一页：若 assets 包含封面则保持封面首图。
+                # 声明张数（assets_count）与实际可下载图片数取较大值：这样
+                # “assets 只返回 cover+1 张但声明 3 张”时，落盘值与
+                # server.annotate_album_fields 读回值一致；若 assets 实际多于
+                # 声明值（异常数据）也不会丢弃已抓到的页。
+                album_total = max(len(image_urls), assets_count)
+                multi = len(image_urls) > 1
+                for page_index, image_url in enumerate(image_urls):
+                    if multi:
+                        key = "artstation_%s_p%d" % (hash_raw, page_index)
+                        work_id = "%s_p%d" % (hash_raw, page_index)
+                        media_index = page_index + 1
+                    else:
+                        key = "artstation_%s" % hash_raw
+                        work_id = hash_raw
+                        media_index = 1
+                    candidates.append(
+                        {
+                            "key": key,
+                            "work_id": work_id,
+                            "source": "artstation",
+                            "title": work_title,
+                            "url": permalink,
+                            "original_url": image_url,
+                            "author": _artstation_author(project, username),
+                            "tags": _normalize_tags(project.get("tag_list")),
+                            "created_at": created_at,
+                            "rating": rating,
+                            "likes": _to_int(project.get("likes_count")),
+                            "width": width,
+                            "height": height,
+                            "page_count": 1,
+                            "media_index": media_index,
+                            "hash_id": hash_raw,
+                            "project_id": str(project.get("id") or ""),
+                            "assets_count": assets_count,
+                            "album_id": hash_raw,
+                            "album_index": page_index,
+                            "album_count": album_total,
+                            "is_album": bool(album_total > 1),
+                            "_image_url": image_url,
+                            "_download_headers": dict(_ARTSTATION_IMAGE_HEADERS),
+                        }
+                    )
 
             if len(candidates) >= max_works:
                 break

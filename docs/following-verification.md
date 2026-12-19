@@ -1,7 +1,7 @@
 # Qt 关注采集与关注列表 · 独立验收报告
 
-> 验收与文档：docs-qa；更新时间：2026-12-19 09:17（Asia/Shanghai）；**最终交付状态复核：2026-12-19 12:00（docs-qa，只读）**。  
-> **最终交付状态（12:00 只读）**：真实 8788 由 Lead 11:38:46 最终重启，当前 PID 3036（不是旧 PID 21800，也不是历史 8788 的 36060）；本报告关注部分自 09:10–09:17 后未再改动，故 09:04–09:05 的只读数字/扩展 SHA/85 项 mock 证据保留为当时证据。整体 Qt 最终验收、G2 修复、最终测试与 11:43 在线快照见 [README §8](../README.md#8-交付时在线快照最终重启后) 与 [qt-verification.md](qt-verification.md) §10.7.1 末尾；当前数据仍会随用户操作变化，勿把本报告旧快照当实时值。  
+> 验收与文档：docs-qa；更新时间：2026-12-19 09:17（Asia/Shanghai）；**12:00 阶段交付状态复核（历史；14:18:58 起由 PID 46964 取代，见 [qt-verification.md](qt-verification.md) §12.7）**。  
+> **12:00 阶段交付状态（历史）**：真实 8788 当时由 Lead 11:38:46 重启为 PID 3036（不是旧 PID 21800，也不是历史 8788 的 36060；**14:18:58 已重启为 PID 46964**）；本报告关注部分自 09:10–09:17 后未再改动，故 09:04–09:05 的只读数字/扩展 SHA/85 项 mock 证据保留为当时证据。整体 Qt 最终验收、G2 修复、最终测试与 11:43 在线快照见 [README §8](../README.md#8-交付时在线快照最终重启后) 与 [qt-verification.md](qt-verification.md) §10.7.1 末尾；以上为 11:xx–12:00 阶段记录，最新 14:45:10 终版（95/95、隔离 17/17、owner core 27/27）以 [qt-verification.md](qt-verification.md) §12.7 与 QA §13 为准。当前数据仍会随用户操作变化，勿把本报告旧快照当实时值。  
 > 范围：Chrome/Edge MV3 关注采集插件 → `POST /api/following/collect` → 关注收件箱 → Qt「关注列表」/「设置」插件卡 → 加入档案 / 更新预览 / 重试 / 移除；以及对应的后端单元/集成测试。  
 > 用户手册：[following.md](following.md)；扩展说明：[../extension/README.md](../extension/README.md)；当前整套 Qt 验收：[qt-verification.md](qt-verification.md)；旧网页验收原样归档：[legacy-web/following-verification.md](legacy-web/following-verification.md)。  
 > 本报告只描述 **Qt 原生桌面版**。旧网页版的 `verify_following.py`（1218/1218）、`final_verify.py`（166/166）、旧 27 位/155 预览/85 爬虫/空收件箱等均是历史证据，报告已归档到 [`legacy-web/`](legacy-web/)；旧脚本 `tools/verify_following.py`、`tools/final_verify.py` 仍留在 `tools/` 作历史参考，**不要对当前真实库运行**，也不再用作当前发布的验收命令。
@@ -45,7 +45,7 @@
 ### 3.1 功能与数据文件
 
 - 入口与实现：`app/following.py`；路由位于 `app/server.py`：`POST /api/following/collect`、`GET /api/following`、`POST /api/following/import`、`POST /api/following/refresh`、`POST /api/following/remove` 等。
-- 数据文件：`data/following_inbox.json`，与 `data/curated.json` / 媒体目录关联；条目按平台+用户 ID 去重，保留 collected/archived 状态、关联 `artist_id`、预览与错误等。
+- 数据文件：`data/following_inbox.json`，与 `data/curated/artists.json` / 媒体目录关联；条目按平台+用户 ID 去重，保留 collected/archived 状态、关联 `artist_id`、预览与错误等。
 - 语义：`collect` 对非法单条跳过并报告而非整批失败；`import` 加入/复用档案、不重复建档；`refresh` 未建档者先自动建档、失败保留旧数据并记录错误、小红书 `skipped`；`remove` 只删除关注记录，不删档案/媒体；持久化后重启仍可读；并发写入有保护（后端测试覆盖，见下）。
 
 ### 3.2 已验证范围（`tools/test_following.py` 934 项通过）
@@ -66,13 +66,13 @@ PASSED 930 checks, FAILED 3
 - 原因：真实 `curated` 现有 461 位，多数来自关注导入，仅 **14 位**是非 following 初始档案；旧测试把旧数据分布（≥20/25）写成硬阈值。失败均在测试自身的基线断言，不涉及 collect/import/refresh/remove 功能；临时测试目录已清理，真实 `data/` 指纹前后一致。
 - 处理：已通知 following-backend（并抄送 Lead），要求改测试夹具/动态基线、**不得改真实 data**。following-backend 09:13 回复已修复（仅 `tools/test_following.py`）：新增 `BASELINE_INITIAL_COUNT`（冻结隔离基线时记录非 following 初始档案数）与 `MIN_INITIAL_ARCHIVES=3`；A1 改为 `base_total == BASELINE_INITIAL_COUNT` 且 `>=3`，C4/C5 改为 `>=3` 并打印实际值，仍保留只读“真实 curated 含非 following 初始档案”和隔离坏旧档案严格校验 C5。
 - **09:14 docs-qa 独立复跑**：`python -X utf8 tools/test_following.py`（自带隔离，端口动态）→ **PASSED 934 checks, FAILED 0，exit 0**；日志 `tools/_docsqa_test_following.log`；关键输出含“隔离基线：curated 保留 14 位非 following 初始档案（原 461 位）”、A1/C4/C5 PASS、Z 真实 data 指纹 PASS、临时目录已清理。**当前为全绿，不再有未解的功能或套件失败。**
-- 附注：following-backend 同期只读 `app/check_data.py` 对真实库报告 3 个问题（`artist name empty/duplicate: 柊`、`xhs raw count mismatch`、`pixiv raw count mismatch`）与 129 位 following 待刷新警告；这是真实库数据漂移/待维护，不是关注后端测试失败，docs-qa 未修改真实数据。以实跑 `check_data.py` 输出为准。
+- 附注：following-backend 同期只读 `tools/check_data.py` 对真实库报告 3 个问题（`artist name empty/duplicate: 柊`、`xhs raw count mismatch`、`pixiv raw count mismatch`）与 129 位 following 待刷新警告；这是真实库数据漂移/待维护，不是关注后端测试失败，docs-qa 未修改真实数据。以实跑 `check_data.py` 输出为准。
 
 ## 4. Qt「关注列表」界面
 
 ### 4.1 实现与入口
 
-- Qt 外壳 `qt_app/widgets/shell.py` 的 5 个页面含「关注列表」；页面实现 `qt_app/widgets/following_page.py` 调用本地后端 API，设置页 `qt_app/widgets/settings_page.py` 含 Chrome 插件卡（扩展路径、复制路径、打开关注列表、平台支持与小红书限制提示）。
+- Qt 外壳 `qt_app/shell.py` 的 5 个页面含「关注列表」；页面实现 `qt_app/pages/following_page.py` 调用本地后端 API，设置页 `qt_app/pages/settings_page.py` 含 Chrome 插件卡（扩展路径、复制路径、打开关注列表、平台支持与小红书限制提示）。
 - 行内操作：加入档案、打开档案、更新预览图/重试抓取、移除记录；批量：加入档案、更新预览、重试失败、移除；平台/状态/搜索筛选；异步线程不阻塞 UI，停止/关闭时回收。
 - 时效：`qt_app/pages/following_page.py`、`settings_page.py` 在 09:10:57 仍有 late 修改（对比度/文案等）；下面的 85/85 证据来自 09:05 版本（`qt_mock_report.json`），09:10 后的最新 UI 需由 owner/Lead 的最终回归确认，docs-qa 不把 85/85 声称为 09:10 版本的重新结果。
 

@@ -39,13 +39,16 @@ MAX_NAME_LEN = 30
 MAX_ID_LEN = 80
 FOLDERS_VERSION = 1
 FOLDERS_FILENAME = "folders.json"
+# 文件夹调色板（空串表示无颜色）；与画师 color 使用同一组颜色键。
+FOLDER_COLORS = ("red", "orange", "yellow", "green", "blue", "purple", "pink", "gray")
+DEFAULT_FOLDER_COLOR = ""
 
 # 默认根（首次无 folders.json 时内存 seed；不建“未分类”实际文件夹）。
 DEFAULT_ROOT_FOLDERS = [
-    {"id": "f_root_artist", "name": "画师", "parent_id": "", "order": 0},
-    {"id": "f_root_outfit", "name": "穿搭", "parent_id": "", "order": 1},
-    {"id": "f_root_coser", "name": "Coser", "parent_id": "", "order": 2},
-    {"id": "f_root_news", "name": "游戏/资讯", "parent_id": "", "order": 3},
+    {"id": "f_root_artist", "name": "画师", "parent_id": "", "order": 0, "color": ""},
+    {"id": "f_root_outfit", "name": "穿搭", "parent_id": "", "order": 1, "color": ""},
+    {"id": "f_root_coser", "name": "Coser", "parent_id": "", "order": 2, "color": ""},
+    {"id": "f_root_news", "name": "游戏/资讯", "parent_id": "", "order": 3, "color": ""},
 ]
 DEFAULT_ROOT_IDS = [f["id"] for f in DEFAULT_ROOT_FOLDERS]
 
@@ -125,6 +128,27 @@ def normalize_folder_name(value):
     return text
 
 
+def normalize_folder_color(value):
+    """校验文件夹颜色键：``""``（无颜色）或 8 色之一；错误与画师 color 保持同风格。"""
+    allowed_text = "、".join(FOLDER_COLORS)
+    if value is None:
+        raise FolderError(
+            400, "invalid_color",
+            "color 不能为 null；清除颜色请传空字符串 \"\"。可选颜色：%s。" % allowed_text,
+        )
+    if not isinstance(value, str):
+        raise FolderError(
+            400, "invalid_color",
+            "color 必须是字符串：空字符串 \"\"（无颜色）或以下 8 个颜色键之一：%s。" % allowed_text,
+        )
+    if value != "" and value not in FOLDER_COLORS:
+        raise FolderError(
+            400, "invalid_color",
+            "不支持的颜色：%s；color 仅允许空字符串 \"\"（无颜色）或 %s。" % (value[:40], allowed_text),
+        )
+    return value
+
+
 def canonical_main_tag(value):
     """把 main_tag 归一为 canonical 取值；无法识别返回空串。"""
     if not isinstance(value, str) or not value.strip():
@@ -172,7 +196,11 @@ def _normalize_loaded_folders(folders):
         order = item.get("order", index)
         if isinstance(order, bool) or not isinstance(order, int):
             raise corrupt("文件夹 %s 的 order 应为整数。" % fid)
-        result.append({"id": fid, "name": name, "parent_id": parent, "order": order})
+        # color 是新增字段：旧 folders.json 缺失按 ""（无颜色），不因旧数据写盘/报错。
+        # 未知/非法历史值也只按无颜色读取，避免一个脏颜色让整个目录不可用。
+        raw_color = item.get("color", "")
+        color = raw_color if isinstance(raw_color, str) and (raw_color == "" or raw_color in FOLDER_COLORS) else ""
+        result.append({"id": fid, "name": name, "parent_id": parent, "order": order, "color": color})
 
     by_id = {f["id"]: f for f in result}
     # 检测孤儿、环与深度；同级不重名。
@@ -377,6 +405,7 @@ def build_payload(folders, artists=None):
             "path": path,
             "depth": depth,
             "order": folder.get("order", 0),
+            "color": folder.get("color", ""),
             "item_count": direct.get(fid, 0),
             "descendant_count": subtree.get(fid, 0),
         }
@@ -426,7 +455,10 @@ def plan_create_folder(folders, name, parent_id=""):
             raise FolderError(409, "folder_exists", "同级已存在同名文件夹「%s」。" % text)
     sibling_orders = [f.get("order", 0) for f in folders if f["parent_id"] == parent]
     order = (max(sibling_orders) + 1) if sibling_orders else 0
-    new_folder = {"id": new_folder_id(set(by_id)), "name": text, "parent_id": parent, "order": order}
+    new_folder = {
+        "id": new_folder_id(set(by_id)), "name": text, "parent_id": parent,
+        "order": order, "color": "",
+    }
     return list(folders) + [new_folder], new_folder
 
 
@@ -444,11 +476,117 @@ def plan_rename_folder(folders, folder_id, name):
     renamed = None
     for f in folders:
         if f["id"] == folder_id:
-            renamed = dict(f, name=text)
+            renamed = dict(f, name=text, color=f.get("color", ""))
             updated.append(renamed)
         else:
             updated.append(dict(f))
     return updated, renamed
+
+
+_UNSET = object()
+
+
+def plan_update_folder(folders, folder_id, name=_UNSET, parent_id=_UNSET, order=_UNSET, color=_UNSET):
+    """规划重命名/移动/重排/调色：返回 ``(new_folders, updated_folder)``；不写盘。
+
+    * ``name`` 未传保留原名；传空/非法抛 ``FolderError``；
+    * ``parent_id`` 未传保留原父级；``""``/``None`` 表示根；不可移入自身或后代；
+    * ``order`` 未传：父级不变时保持原相对位置，父级改变时追加到目标末尾；
+      传入时须为非负 int，按 0-based 下标插入目标父级子序列（越界夹紧）；
+    * ``color`` 未传保留原颜色（旧节点缺省为 ``""``）；传入须为 ``""`` 或
+      ``FOLDER_COLORS`` 之一，否则抛 400 ``invalid_color``；
+    * 移动后整棵子树深度不得超过 ``MAX_DEPTH``；目标父级下同级不重名；
+    * 成功后目标父级与（如改变）原父级的兄弟顺序归一为 0..n-1。
+    """
+    by_id = {f["id"]: f for f in folders}
+    target = by_id.get(folder_id)
+    if target is None:
+        raise FolderError(404, "folder_not_found", "文件夹不存在（id：%s）。" % str(folder_id)[:80])
+
+    if name is _UNSET:
+        text = target["name"]
+    else:
+        text = normalize_folder_name(name)
+
+    if color is _UNSET:
+        new_color = target.get("color", DEFAULT_FOLDER_COLOR)
+    else:
+        new_color = normalize_folder_color(color)
+
+    old_parent = target.get("parent_id", "")
+    if parent_id is _UNSET:
+        new_parent = old_parent
+    elif parent_id is None:
+        new_parent = ""
+    elif not isinstance(parent_id, str):
+        raise FolderError(400, "invalid_parent_id", "parent_id 必须是字符串；移动到根请传空字符串 \"\" 或 null。")
+    else:
+        new_parent = parent_id.strip()
+    if new_parent and new_parent not in by_id:
+        raise FolderError(400, "parent_not_found", "父文件夹不存在：%s。" % new_parent[:80])
+    if new_parent and (new_parent == folder_id or new_parent in descendant_ids(folders, folder_id)):
+        raise FolderError(400, "invalid_parent_id", "不能把文件夹移动到自身或其后代文件夹下。")
+
+    def _subtree_height(fid):
+        children = [f["id"] for f in folders if f.get("parent_id") == fid]
+        return 1 + max((_subtree_height(child) for child in children), default=0)
+
+    new_depth = 1 if not new_parent else folder_depth(new_parent, folders) + 1
+    if new_depth + _subtree_height(folder_id) - 1 > MAX_DEPTH:
+        raise FolderError(
+            400, "folder_too_deep",
+            "文件夹最多 %d 级；移动后子树层级将超过上限。" % MAX_DEPTH,
+        )
+
+    for f in folders:
+        if f["id"] != folder_id and f.get("parent_id") == new_parent and f["name"].casefold() == text.casefold():
+            raise FolderError(409, "folder_exists", "同级已存在同名文件夹「%s」。" % text)
+
+    parent_changed = new_parent != old_parent
+    if order is _UNSET or order is None:
+        if parent_changed:
+            requested = None  # 追加到目标父级末尾
+        else:
+            cur_siblings = sorted(
+                [f for f in folders if f.get("parent_id") == new_parent],
+                key=lambda f: (f.get("order", 0), f["id"]),
+            )
+            requested = next(
+                (index for index, f in enumerate(cur_siblings) if f["id"] == folder_id),
+                len(cur_siblings),
+            )
+    else:
+        if isinstance(order, bool) or not isinstance(order, int):
+            raise FolderError(400, "invalid_order", "order 必须是非负整数（0-based 插入下标）。")
+        if order < 0:
+            raise FolderError(400, "invalid_order", "order 不能为负数。")
+        requested = order
+
+    others = [dict(f) for f in folders if f["id"] != folder_id]
+    target_new = dict(target, name=text, parent_id=new_parent, color=new_color)
+    target_siblings = sorted(
+        [f for f in others if f.get("parent_id") == new_parent],
+        key=lambda f: (f.get("order", 0), f["id"]),
+    )
+    if requested is None:
+        requested = len(target_siblings)
+    requested = max(0, min(requested, len(target_siblings)))
+    target_siblings.insert(requested, target_new)
+    for index, f in enumerate(target_siblings):
+        f["order"] = index
+
+    if parent_changed:
+        source_siblings = sorted(
+            [f for f in others if f.get("parent_id") == old_parent],
+            key=lambda f: (f.get("order", 0), f["id"]),
+        )
+        for index, f in enumerate(source_siblings):
+            f["order"] = index
+
+    by_new = {f["id"]: f for f in others}
+    by_new[folder_id] = target_new
+    new_folders = [by_new[f["id"]] for f in folders]
+    return new_folders, target_new
 
 
 def plan_delete_folder(folders, folder_id):
@@ -465,6 +603,7 @@ def plan_delete_folder(folders, folder_id):
 # 兼容/可读别名（供外部脚本按语义调用）。
 create_folder_plan = plan_create_folder
 rename_folder_plan = plan_rename_folder
+update_folder_plan = plan_update_folder
 delete_folder_plan = plan_delete_folder
 
 
@@ -551,10 +690,12 @@ class FolderStore:
 __all__ = [
     "MAX_DEPTH", "MAX_NAME_LEN", "FOLDERS_VERSION", "DEFAULT_ROOT_FOLDERS",
     "DEFAULT_ROOT_IDS", "ROOT_MAIN_TAGS", "DEFAULT_MAIN_TAG_ROOTS",
+    "FOLDER_COLORS", "DEFAULT_FOLDER_COLOR",
     "UNCLASSIFIED_MAIN_TAG", "MAIN_TAG_LABELS", "FolderError", "FolderStore",
-    "normalize_folder_name", "canonical_main_tag", "folder_depth", "root_folder_for",
+    "normalize_folder_name", "normalize_folder_color", "canonical_main_tag", "folder_depth", "root_folder_for",
     "main_tag_for_folder", "effective_folder_id", "descendant_ids", "build_payload",
     "new_folder_id", "plan_create_folder", "plan_rename_folder", "plan_delete_folder",
+    "plan_update_folder", "update_folder_plan",
     "create_folder_plan", "rename_folder_plan", "delete_folder_plan",
     "DEFAULT_MAIN_TAG_LABELS", "MAIN_TAG_LABEL_MAP",
 ]

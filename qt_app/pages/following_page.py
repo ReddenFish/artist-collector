@@ -6,12 +6,19 @@
 - 更新预览图：单行 POST ``/api/following/refresh``；批量 4 位/批（契约 1–8），带进度与取消；
   未入档条目由后端先自动建档再抓预览；小红书（preview_supported=false）禁用并排除。
 - 重试失败：对当前筛选内 preview_error 非空的条目逐批 refresh（4 位/批）。
+- 待采集（未入档）：快捷分段「待采集 · 未入档」只列出 in_archive=false 的条目，叠加平台/搜索筛选；
+  「更新预览与信息」仅对当前筛选出的未入档且支持预览的条目按 4 位/批 refresh（后端先自动
+  加入档案再抓预览），完成后重拉列表，已入档条目自动移出待采集视图。
 - 移除记录：确认后 POST ``/api/following/remove``（只移除关注记录，不删档案/预览）。
 - 任何写操作完成后都重拉 following 并 ``shell.refresh_meta()``，使顶栏角标/档案数据同步。
 
 页面对外关键 objectName（供自动化/评审）：
 followingTitle / followingSubtitle / followingReload / followingUpdated /
 followingStatTotal / followingStatNew / followingStatArchived / followingStatFailed /
+followingQuickTabs / followingQuick_all / followingQuick_new / followingQuick_archived /
+followingQuick_failed / followingPendingBanner / followingPendingTitle /
+followingPendingCount / followingPendingHint / followingPendingEmpty /
+followingRefreshPending / followingPendingViewAll / followingPendingClearFilters /
 followingPlatformTabs / followingPlatform_<key> / followingStatusFilter / followingSearch /
 followingFilterSummary / followingRetryAll / followingRefreshAll / followingImportAll /
 followingProgress / followingProgressLabel / followingProgressDetail / followingProgressBar /
@@ -33,6 +40,7 @@ from PyQt5.QtWidgets import (
 
 from .base import BasePage
 from ..theme import C
+from ..progress_hub import progress_hub
 from ..widgets.common import clear_layout, fmt_count, make_button
 from ..widgets.following_row import (
     ElidedLabel, FollowingRow, XHS_NOTE, fmt_time, normalize_following,
@@ -48,7 +56,14 @@ STATUS_OPTIONS = [
     ("archived", "已入档"),
     ("failed", "抓取失败"),
 ]
+QUICK_OPTIONS = [
+    ("all", "全部", "total"),
+    ("new", "待采集 · 未入档", "new_count"),
+    ("archived", "已入档", "archived_count"),
+    ("failed", "抓取失败", "failed_count"),
+]
 BATCH_LABELS = {"import": "加入档案", "refresh": "更新预览", "retry": "重试失败"}
+PENDING_BATCH_LABEL = "更新预览与信息"
 
 FOLLOWING_QSS = f"""
 QLabel#followingTitle {{ color: {C['text']}; font-size: 26px; font-weight: 700; }}
@@ -79,6 +94,36 @@ QPushButton[ftab="true"][active="true"] {{
 }}
 QPushButton[ftab="true"][active="true"]:hover {{ color: #ffffff; background: #34568a; border-color: #5d8bc9; }}
 
+QWidget#followingQuickTabs {{ background: transparent; }}
+QLabel#followingQuickHint {{ color: {C['dim']}; font-size: 11px; }}
+QPushButton[quick="true"] {{
+    background: #1b1e24; border: 1px solid #2c313b; border-radius: 9px;
+    color: {C['muted']}; padding: 6px 14px; font-size: 13px; font-weight: 600;
+}}
+QPushButton[quick="true"]:hover {{ background: #242933; color: {C['text']}; border-color: #3a4150; }}
+QPushButton[quick="true"][active="true"] {{
+    color: #f2f7ff; background: #27405f; border: 1px solid #4d79b8; font-weight: 700;
+}}
+QPushButton[quick="true"][active="true"]:hover {{ background: #2f4c73; border-color: #5d8bc9; }}
+QPushButton[quick="true"][pendingquick="true"][active="false"] {{
+    color: #f0c27a; background: #2a2219; border-color: #5b4a28;
+}}
+QPushButton#followingQuick_new[active="true"] {{
+    color: #ffe3ad; background: #4a3318; border: 1px solid #b58135; font-weight: 700;
+}}
+QPushButton#followingQuick_new[active="true"]:hover {{ background: #5a3f1e; border-color: #d39a49; }}
+QPushButton#followingQuick_archived[active="true"] {{
+    color: #c5f5df; background: #1e3a30; border-color: #3f8a6b;
+}}
+QPushButton#followingQuick_archived[active="true"]:hover {{ background: #24483b; border-color: #4fa07c; }}
+QPushButton#followingQuick_failed[active="true"] {{
+    color: #ffd0d0; background: #402225; border-color: #a9555a;
+}}
+QPushButton#followingQuick_failed[active="true"]:hover {{ background: #4b272b; border-color: #c26b70; }}
+QPushButton[quick="true"]:disabled {{
+    color: {C['dim']}; background: {C['bg_soft']}; border-color: {C['border_soft']};
+}}
+
 QLabel#followingToolbarLabel {{ color: {C['muted']}; font-size: 12px; }}
 QComboBox#followingStatusFilter {{ font-size: 12px; padding: 5px 24px 5px 10px; }}
 QLineEdit#followingSearch {{ font-size: 12px; padding: 5px 10px; }}
@@ -94,6 +139,28 @@ QPushButton#followingImportAll:disabled {{
     background: {C['surface']}; border-color: {C['border_soft']}; color: #a8b0be;
 }}
 QPushButton#followingRefreshAll:disabled {{ background: #2a3b52; border-color: #3b506b; color: #c6d5ea; }}
+QPushButton#followingRefreshPending {{
+    background: #d99a3a; color: #1c1305; border: 1px solid #e8b455; font-weight: 700;
+    padding: 6px 16px;
+}}
+QPushButton#followingRefreshPending:hover {{ background: #e8b455; border-color: #ffd28a; color: #1c1305; }}
+QPushButton#followingRefreshPending:pressed {{ background: #c58a30; border-color: #d99a3a; color: #1c1305; }}
+QPushButton#followingRefreshPending:disabled {{
+    background: #3a3328; border-color: #5b4f3a; color: #cbbd9f;
+}}
+
+QFrame#followingPendingBanner {{
+    background: #1d1a15; border: 1px solid #4a3b2c; border-radius: 10px;
+}}
+QLabel#followingPendingTitle {{ color: #ffd28a; font-size: 15px; font-weight: 700; }}
+QLabel#followingPendingCount {{
+    color: #f0c27a; background: #2f2719; border: 1px solid #5b4a28; border-radius: 7px;
+    padding: 2px 9px; font-size: 12px; font-weight: 600;
+}}
+QLabel#followingPendingHint {{ color: #b9a98f; font-size: 12px; }}
+QFrame#followingPendingEmpty {{
+    background: #1b1915; border: 1px solid #3e3426; border-radius: 12px;
+}}
 
 QFrame#followingErrorBanner {{ background: #2a1f22; border: 1px solid #4b3036; border-radius: 10px; }}
 QLabel#followingErrorBannerText {{ color: #f3b0b0; font-size: 12px; }}
@@ -226,8 +293,10 @@ class FollowingPage(BasePage):
         self._batch: dict | None = None
         self._last_summary: dict | None = None
         self._scroll_top_next = True
+        self._scroll_restore_seq = 0
         self._tab_buttons: dict[str, QPushButton] = {}
         self._tabs_signature: tuple | None = None
+        self._quick_buttons: dict[str, QPushButton] = {}
         self._stat_value_labels: dict[str, QLabel] = {}
 
         self._build_ui()
@@ -340,6 +409,33 @@ class FollowingPage(BasePage):
             sl.addWidget(cell, 1)
         root.addWidget(stats)
 
+        # ---- 快捷分段：全部 / 待采集 · 未入档 / 已入档 / 抓取失败 ----
+        self.quick_host = QWidget(self)
+        self.quick_host.setObjectName("followingQuickTabs")
+        ql = QHBoxLayout(self.quick_host)
+        ql.setContentsMargins(0, 0, 0, 0)
+        ql.setSpacing(6)
+        for key, label, _count_key in QUICK_OPTIONS:
+            btn = QPushButton(label, self.quick_host)
+            btn.setObjectName(f"followingQuick_{key}")
+            btn.setProperty("quick", "true")
+            btn.setProperty("quickKey", key)
+            btn.setProperty("active", "false")
+            if key == "new":
+                btn.setProperty("pendingquick", "true")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(34)
+            btn.setAutoDefault(False)
+            btn.setAccessibleName(f"快捷筛选：{label}")
+            btn.clicked.connect(lambda _=False, k=key: self._on_quick_status(k))
+            ql.addWidget(btn)
+            self._quick_buttons[key] = btn
+        ql.addStretch(1)
+        quick_hint = QLabel("快捷筛选 · 待采集只列出未入档（in_archive=false）条目", self.quick_host)
+        quick_hint.setObjectName("followingQuickHint")
+        ql.addWidget(quick_hint)
+        root.addWidget(self.quick_host)
+
         # ---- 平台筛选 tabs ----
         self.tabs_host = QWidget(self)
         self.tabs_host.setObjectName("followingPlatformTabs")
@@ -387,16 +483,49 @@ class FollowingPage(BasePage):
 
         self.retry_btn = make_button("重试失败", role="ghost", object_name="followingRetryAll")
         self.refresh_all_btn = make_button("更新预览", role="primary", object_name="followingRefreshAll")
+        self.refresh_new_btn = make_button(PENDING_BATCH_LABEL, role="primary", object_name="followingRefreshPending")
         self.import_all_btn = make_button("加入档案", role="gold", object_name="followingImportAll")
-        for btn in (self.retry_btn, self.refresh_all_btn, self.import_all_btn):
+        for btn in (self.retry_btn, self.refresh_all_btn, self.refresh_new_btn, self.import_all_btn):
             btn.setProperty("fbatch", "true")
             btn.setFixedHeight(32)
             btn.setAutoDefault(False)
             tl.addWidget(btn)
+        self.refresh_new_btn.setVisible(False)
         self.retry_btn.clicked.connect(lambda _=False: self._on_retry_all())
         self.refresh_all_btn.clicked.connect(lambda _=False: self._on_refresh_all())
+        self.refresh_new_btn.clicked.connect(lambda _=False: self._on_refresh_pending())
         self.import_all_btn.clicked.connect(lambda _=False: self._on_import_all())
         root.addWidget(toolbar)
+
+        # ---- 待采集（未入档）说明条：标题 / 数量 / 自动建档与移出说明 ----
+        self.pending_banner = QFrame(self)
+        self.pending_banner.setObjectName("followingPendingBanner")
+        self.pending_banner.setFrameShape(QFrame.NoFrame)
+        self.pending_banner.setAttribute(Qt.WA_StyledBackground, True)
+        pbl = QHBoxLayout(self.pending_banner)
+        pbl.setContentsMargins(14, 9, 14, 9)
+        pbl.setSpacing(10)
+        pb_left = QVBoxLayout()
+        pb_left.setContentsMargins(0, 0, 0, 0)
+        pb_left.setSpacing(4)
+        pb_head = QHBoxLayout()
+        pb_head.setContentsMargins(0, 0, 0, 0)
+        pb_head.setSpacing(10)
+        self.pending_title = QLabel("待采集 · 未入档", self.pending_banner)
+        self.pending_title.setObjectName("followingPendingTitle")
+        self.pending_count = QLabel("", self.pending_banner)
+        self.pending_count.setObjectName("followingPendingCount")
+        pb_head.addWidget(self.pending_title, 0, Qt.AlignVCenter)
+        pb_head.addWidget(self.pending_count, 0, Qt.AlignVCenter)
+        pb_head.addStretch(1)
+        pb_left.addLayout(pb_head)
+        self.pending_hint = QLabel("", self.pending_banner)
+        self.pending_hint.setObjectName("followingPendingHint")
+        self.pending_hint.setWordWrap(True)
+        pb_left.addWidget(self.pending_hint)
+        pbl.addLayout(pb_left, 1)
+        self.pending_banner.setVisible(False)
+        root.addWidget(self.pending_banner)
 
         # ---- 非阻断刷新失败提示（保留上次结果时） ----
         self.error_banner = QFrame(self)
@@ -611,10 +740,36 @@ class FollowingPage(BasePage):
         if not self._loaded:
             for val in self._stat_value_labels.values():
                 val.setText("—")
+            self._render_quick_tabs()
             return
         for key in ("total", "new_count", "archived_count", "failed_count"):
             value = _safe_int(self._meta.get(key), 0)
             self._stat_value_labels[key].setText(fmt_count(value))
+        self._render_quick_tabs()
+
+    def _render_quick_tabs(self) -> None:
+        counts = {
+            "total": _safe_int(self._meta.get("total"), len(self._entries)),
+            "new_count": _safe_int(self._meta.get("new_count"), 0),
+            "archived_count": _safe_int(self._meta.get("archived_count"), 0),
+            "failed_count": _safe_int(self._meta.get("failed_count"), 0),
+        }
+        for key, label, count_key in QUICK_OPTIONS:
+            btn = self._quick_buttons.get(key)
+            if btn is None:
+                continue
+            text = f"{label} {fmt_count(counts[count_key])}" if self._loaded else label
+            if btn.text() != text:
+                btn.setText(text)
+            btn.setEnabled(self._loaded)
+        self._update_quick_active()
+
+    def _update_quick_active(self) -> None:
+        for key, btn in self._quick_buttons.items():
+            active = "true" if key == self._status else "false"
+            if btn.property("active") != active:
+                btn.setProperty("active", active)
+                _repolish(btn)
 
     def _display_platforms(self) -> list[tuple[str, str, int]]:
         out: list[tuple[str, str, int]] = [
@@ -699,19 +854,33 @@ class FollowingPage(BasePage):
         busy_all = bool(self._batch or self._busy_ids or self._loading)
         loaded = self._loaded
         b = self._batch
+        pending_view = self._status == "new"
         if b:
             kind = b["kind"]
-            prog = f"{BATCH_LABELS.get(kind, kind)} {b.get('done', 0)}/{b.get('total', 0)}"
+            blabel = self._batch_label(b)
+            prog = f"{blabel} {b.get('done', 0)}/{b.get('total', 0)}"
             self.retry_btn.setText(prog if kind == "retry" else "重试失败")
-            self.refresh_all_btn.setText(prog if kind == "refresh" else "更新预览")
+            self.refresh_all_btn.setText(
+                prog if kind == "refresh" and not pending_view else "更新预览"
+            )
+            self.refresh_new_btn.setText(
+                prog if kind == "refresh" and pending_view else PENDING_BATCH_LABEL
+            )
             self.import_all_btn.setText(prog if kind == "import" else "加入档案")
         else:
             self.retry_btn.setText("重试失败")
             self.refresh_all_btn.setText("更新预览")
+            self.refresh_new_btn.setText(PENDING_BATCH_LABEL)
             self.import_all_btn.setText("加入档案")
 
+        # 待采集视图：突出专用「更新预览与信息」，隐藏通用的「更新预览」
+        self.refresh_all_btn.setVisible(not pending_view)
+        self.refresh_new_btn.setVisible(pending_view)
+
+        refresh_enabled = not busy_all and loaded and bool(targets["refresh"])
         self.retry_btn.setEnabled(not busy_all and loaded and bool(targets["retry"]))
-        self.refresh_all_btn.setEnabled(not busy_all and loaded and bool(targets["refresh"]))
+        self.refresh_all_btn.setEnabled(refresh_enabled)
+        self.refresh_new_btn.setEnabled(refresh_enabled)
         self.import_all_btn.setEnabled(not busy_all and loaded and bool(targets["import"]))
         self.reload_btn.setEnabled(not self._loading and not self._batch)
 
@@ -737,6 +906,24 @@ class FollowingPage(BasePage):
             self.refresh_all_btn.setToolTip("当前筛选只有小红书条目：仅保留头像，不支持自动更新预览")
         else:
             self.refresh_all_btn.setToolTip("当前筛选没有可更新预览的画师")
+        if pending_view:
+            if n_refresh:
+                pend_tip = (
+                    f"为当前筛选出的 {n_refresh} 位待采集画师更新预览与信息 · 每批 {REFRESH_BATCH} 位顺序执行；"
+                    "后端会先自动加入档案（仅头像与基本资料）再抓取预览；失败保留原有预览；已入档后自动移出待采集"
+                )
+                if n_xhs:
+                    pend_tip += f"；小红书 {n_xhs} 位仅头像，不参与预览更新"
+                self.refresh_new_btn.setToolTip(pend_tip)
+            elif n_xhs:
+                self.refresh_new_btn.setToolTip(
+                    f"当前筛选的待采集只有 {n_xhs} 位小红书/仅头像条目：仅保留头像，不支持自动更新预览；"
+                    "可单行「加入档案」移出待采集"
+                )
+            else:
+                self.refresh_new_btn.setToolTip("当前筛选没有待采集且可更新预览的画师")
+        else:
+            self.refresh_new_btn.setToolTip("")
         if n_import:
             self.import_all_btn.setToolTip(
                 f"将当前筛选内未入档的 {n_import} 位画师加入档案（仅保存头像与基本资料；每批最多 {IMPORT_BATCH} 位）"
@@ -752,13 +939,41 @@ class FollowingPage(BasePage):
              f" · 全部 {fmt_count(_safe_int(self._meta.get('total'), len(self._entries)))} 位"
              f" · 新采集 {fmt_count(_safe_int(self._meta.get('new_count'), 0))} 位") if loaded else ""
         )
+        self._render_pending_banner()
         self._render_progress()
+
+    def _batch_label(self, b: dict | None) -> str:
+        if not b:
+            return ""
+        return str(b.get("label") or BATCH_LABELS.get(b.get("kind", ""), b.get("kind", "")))
+
+    def _render_pending_banner(self) -> None:
+        pending_view = self._status == "new"
+        show = bool(self._loaded and pending_view)
+        self.pending_banner.setVisible(show)
+        if not show:
+            return
+        all_pending = [e for e in self._entries if not e.get("in_archive")]
+        filtered_pending = [e for e in self._filtered_entries() if not e.get("in_archive")]
+        self.pending_count.setText(
+            f"当前筛选命中 {fmt_count(len(filtered_pending))} 位 · 全部待采集 {fmt_count(len(all_pending))} 位"
+        )
+        hint = (
+            "待采集只列出尚未入档的画师。点「更新预览与信息」会先自动加入档案（仅头像与基本资料），"
+            "再按每批 4 位抓取最新预览；完成后已入档条目会自动移出本视图，失败保留原有预览。"
+        )
+        unsupported = len([
+            e for e in filtered_pending
+            if e.get("platform") == "xiaohongshu" or not e.get("preview_supported")
+        ])
+        if unsupported:
+            hint += f"\n当前筛选内有 {unsupported} 位小红书/仅头像条目，不参与预览更新，可单行「加入档案」。"
+        self.pending_hint.setText(hint)
 
     def _render_progress(self) -> None:
         b = self._batch
         if b:
-            kind = b["kind"]
-            label = BATCH_LABELS.get(kind, kind)
+            label = self._batch_label(b)
             done = _safe_int(b.get("done"), 0)
             total = max(1, _safe_int(b.get("total"), 0))
             text = f"{label} {done}/{total}"
@@ -797,6 +1012,15 @@ class FollowingPage(BasePage):
         return text
 
     def _render_list(self) -> None:
+        self._scroll_restore_seq += 1
+        saved_scroll = 0
+        if self._loaded and not self._scroll_top_next:
+            # 批量刷新/取消/单行归档后重新拉取时会重建列表：保留原滚动位置，
+            # 仅在切换筛选、平台、搜索或翻页（_scroll_top_next=True）时回到顶部。
+            try:
+                saved_scroll = int(self.scroll.verticalScrollBar().value())
+            except Exception:
+                saved_scroll = 0
         self._clear_rows()
         if not self._loaded:
             if self._loading:
@@ -817,7 +1041,10 @@ class FollowingPage(BasePage):
 
         visible = self._filtered_entries()
         if not visible:
-            self._add_filter_empty()
+            if self._status == "new":
+                self._add_pending_empty()
+            else:
+                self._add_filter_empty()
             self._rows_layout.addStretch(1)
             self._update_pagination([])
             return
@@ -838,6 +1065,29 @@ class FollowingPage(BasePage):
         if self._scroll_top_next:
             self._scroll_top_next = False
             QTimer.singleShot(0, self._scroll_to_top)
+        elif saved_scroll > 0:
+            self._schedule_scroll_restore(saved_scroll)
+
+    def _schedule_scroll_restore(self, value: int) -> None:
+        """列表重建后恢复滚动位置；等布局更新完滚动范围后再落点，避免被夹回 0。"""
+        self._scroll_restore_seq += 1
+        token = self._scroll_restore_seq
+        for delay in (0, 20, 60, 120):
+            QTimer.singleShot(
+                delay,
+                lambda v=int(value), t=token: self._restore_scroll(v, t),
+            )
+
+    def _restore_scroll(self, value: int, token: int) -> None:
+        if token != self._scroll_restore_seq:
+            return
+        try:
+            bar = self.scroll.verticalScrollBar()
+            target = min(int(value), int(bar.maximum()))
+            if target > 0:
+                bar.setValue(target)
+        except Exception:
+            pass
 
     def _scroll_to_top(self) -> None:
         try:
@@ -1033,6 +1283,90 @@ class FollowingPage(BasePage):
         lay.addLayout(row)
         self._rows_layout.addWidget(frame)
 
+    def _add_pending_empty(self) -> None:
+        all_pending = [e for e in self._entries if not e.get("in_archive")]
+        filters_active = self._platform != "all" or bool(self._query.strip())
+        frame = QFrame(self.list_container)
+        frame.setObjectName("followingPendingEmpty")
+        frame.setProperty("pendingempty", "true")
+        frame.setFrameShape(QFrame.NoFrame)
+        frame.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(36, 34, 36, 34)
+        lay.setSpacing(10)
+        title = QLabel(
+            "当前筛选下没有待采集画师" if all_pending else "待采集 · 暂无未入档画师",
+            frame,
+        )
+        title.setObjectName("followingEmptyTitle")
+        count = QLabel(
+            f"当前筛选命中 0 位 · 全部待采集 {fmt_count(len(all_pending))} 位",
+            frame,
+        )
+        count.setObjectName("followingPendingCount")
+        if all_pending:
+            desc_text = (
+                f"当前筛选命中 0 位 · 全部待采集 {fmt_count(len(all_pending))} 位。"
+                "还有未入档画师，但被当前平台或搜索条件排除了；清除平台/搜索筛选即可看到全部待采集。"
+            )
+            hint_text = "待采集视图只列出 in_archive=false 的未入档条目，并叠加平台与搜索筛选。"
+        else:
+            desc_text = (
+                "当前关注列表里的画师都已加入档案，或还没有新采集的记录。新采集到的未入档画师会自动出现在这里；"
+                "也可以刷新列表查看最新状态。"
+            )
+            hint_text = "「待采集 · 未入档」只显示尚未入档的画师；加入档案或更新预览后会自动移出本视图。"
+        desc = QLabel(desc_text, frame)
+        desc.setObjectName("followingEmptyDesc")
+        desc.setWordWrap(True)
+        hint = QLabel(hint_text, frame)
+        hint.setObjectName("followingEmptyDesc")
+        hint.setWordWrap(True)
+        lay.addWidget(title)
+        lay.addWidget(count, 0, Qt.AlignLeft)
+        lay.addWidget(desc)
+        lay.addWidget(hint)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 8, 0, 0)
+        row.setSpacing(8)
+        if filters_active:
+            clear_btn = make_button(
+                "清除筛选", role="primary", object_name="followingPendingClearFilters"
+            )
+            clear_btn.setFixedHeight(34)
+            clear_btn.setToolTip("清除平台与搜索筛选，继续查看全部待采集画师")
+            clear_btn.clicked.connect(lambda _=False: self._clear_pending_filters())
+            row.addWidget(clear_btn)
+        view_all_btn = make_button(
+            "查看全部",
+            role="ghost" if filters_active else "primary",
+            object_name="followingPendingViewAll",
+            tip="切换到「全部」关注记录，查看已入档与待采集画师",
+        )
+        view_all_btn.setFixedHeight(34)
+        view_all_btn.clicked.connect(lambda _=False: self._set_status("all"))
+        refresh_btn = make_button("刷新列表", role="ghost", object_name="followingEmptyRefresh")
+        refresh_btn.setFixedHeight(34)
+        refresh_btn.clicked.connect(lambda _=False: self.refresh(force=True))
+        row.addWidget(view_all_btn)
+        row.addWidget(refresh_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self._rows_layout.addWidget(frame)
+
+    def _clear_pending_filters(self) -> None:
+        """清空平台/搜索筛选但留在待采集视图。"""
+        self._platform = "all"
+        self._query = ""
+        self._page = 1
+        self._scroll_top_next = True
+        self.search_edit.blockSignals(True)
+        self.search_edit.clear()
+        self.search_edit.blockSignals(False)
+        self._update_tab_active()
+        self._render_list()
+        self._render_actions()
+
     def _active_filter_text(self) -> str:
         label_map = dict(STATUS_OPTIONS)
         if self._platform == "all":
@@ -1049,11 +1383,26 @@ class FollowingPage(BasePage):
     # ------------------------------------------------------------------
     def _on_status_changed(self, index: int) -> None:
         key = self.status_combo.itemData(index) or "all"
+        self._set_status(key)
+
+    def _on_quick_status(self, key: str) -> None:
+        self._set_status(key)
+
+    def _set_status(self, key: str) -> None:
+        if key not in {k for k, _ in STATUS_OPTIONS}:
+            key = "all"
+        idx = self.status_combo.findData(key)
+        if idx >= 0 and self.status_combo.currentIndex() != idx:
+            self.status_combo.blockSignals(True)
+            self.status_combo.setCurrentIndex(idx)
+            self.status_combo.blockSignals(False)
         if key == self._status:
+            self._update_quick_active()
             return
         self._status = key
         self._page = 1
         self._scroll_top_next = True
+        self._update_quick_active()
         self._render_list()
         self._render_actions()
 
@@ -1090,6 +1439,7 @@ class FollowingPage(BasePage):
         self.search_edit.clear()
         self.search_edit.blockSignals(False)
         self._update_tab_active()
+        self._update_quick_active()
         self._render_list()
         self._render_actions()
 
@@ -1140,6 +1490,18 @@ class FollowingPage(BasePage):
             self._open_artist(entry)
         elif action == "remove":
             self._single_remove(entry)
+
+    # ------------------------------------------------------------------
+    # 进度中心（主界面悬浮「更新预览和爬取进度」的数据源）
+    # 只上报「更新预览」任务（批量 refresh/retry 与单条刷新）；加入档案/移除不上报。
+    # ------------------------------------------------------------------
+    def _hub_name(self, entry_id: str) -> str:
+        entry = self._entry_map.get(str(entry_id)) or {}
+        return str(entry.get("name") or entry_id)
+
+    def _hub_begin_refresh_task(self, ids: list[str]) -> str:
+        first = self._hub_name(ids[0]) if ids else ""
+        return progress_hub().begin("refresh", "更新预览", len(ids), first)
 
     def _begin_single(self, entry_id: str, kind: str) -> None:
         self._last_summary = None
@@ -1230,6 +1592,12 @@ class FollowingPage(BasePage):
             return
         kind = "retry" if entry.get("preview_error") else "refresh"
         self._begin_single(eid, kind)
+        hub = progress_hub()
+        hub_task_id = hub.begin("refresh", "更新预览", 1, name)
+
+        def hub_finish(summary: str, ok: bool) -> None:
+            hub.update(hub_task_id, done=1, detail=name)
+            hub.finish(hub_task_id, summary, ok)
 
         def work():
             return self._api_post("/api/following/refresh", {"ids": [eid]}, timeout=180)
@@ -1258,21 +1626,25 @@ class FollowingPage(BasePage):
                 if not msg:
                     msg = f"已更新 {cnt} 张预览图。"
                 lead = "已加入档案并更新预览" if status == "imported_updated" else "已更新预览"
+                hub_finish(f"{lead}：{name} · {msg}", True)
                 self._toast(f"{lead}：{name} · {msg}", "success")
                 self._invalidate_images()
             elif status == "skipped":
                 msg = str((item or {}).get("message") or "") or str(entry.get("preview_note") or XHS_NOTE)
+                hub_finish(f"已跳过：{name} · {msg}", True)
                 self._toast(msg, "info")
             else:
                 msg = ""
                 if isinstance(item, dict):
                     msg = str(item.get("message") or item.get("error") or "")
                 msg = msg or str(res.get("message") or "") or "更新预览失败"
+                hub_finish(f"更新预览失败：{name} · {_short(msg, 120)}", False)
                 self._toast(self._compose_failure("更新预览失败", msg), "error")
             self._reload_after_mutation()
 
         def err(exc):
             self._busy_ids.pop(eid, None)
+            hub_finish(f"更新预览失败：{name} · {_short(_err_text(exc), 160)}", False)
             self._toast(self._compose_failure("更新预览失败", _err_text(exc)), "error")
             self._reload_after_mutation()
 
@@ -1372,6 +1744,28 @@ class FollowingPage(BasePage):
             return
         self._start_batch("refresh", ids)
 
+    def _on_refresh_pending(self) -> None:
+        """待采集专用：只对当前筛选出的未入档且支持预览的条目调用 refresh。"""
+        if self._batch or self._busy_ids or self._loading:
+            return
+        visible = self._filtered_entries()
+        ids = [
+            e["id"] for e in visible
+            if not e.get("in_archive") and e.get("preview_supported")
+        ]
+        if not ids:
+            pending_visible = [e for e in visible if not e.get("in_archive")]
+            if pending_visible:
+                self._toast(
+                    "当前筛选的待采集只有小红书（或仅头像）条目：仅保留头像，不支持自动更新预览；"
+                    "可单行「加入档案」移出待采集。",
+                    "info",
+                )
+            elif self._loaded:
+                self._toast("当前筛选内没有待采集且可更新预览的画师。", "info")
+            return
+        self._start_batch("refresh", ids, label=PENDING_BATCH_LABEL)
+
     def _on_import_all(self) -> None:
         if self._batch or self._busy_ids or self._loading:
             return
@@ -1392,7 +1786,7 @@ class FollowingPage(BasePage):
             return
         self._start_batch("import", ids)
 
-    def _start_batch(self, kind: str, ids: list[str]) -> None:
+    def _start_batch(self, kind: str, ids: list[str], label: str | None = None) -> None:
         if kind not in BATCH_LABELS:
             return
         if self._batch or self._busy_ids or self._loading:
@@ -1410,6 +1804,7 @@ class FollowingPage(BasePage):
         self._busy_ids = {}
         self._batch = {
             "kind": kind,
+            "label": str(label or "").strip() or BATCH_LABELS.get(kind, kind),
             "ids": clean_ids,
             "index": 0,
             "done": 0,
@@ -1422,7 +1817,10 @@ class FollowingPage(BasePage):
             "cancel": False,
             "in_flight": [],
             "aborted": False,
+            "hub_task_id": None,
         }
+        if kind in ("refresh", "retry"):
+            self._batch["hub_task_id"] = self._hub_begin_refresh_task(clean_ids)
         self._render_actions()
         self._sync_row_states()
         self._run_next_batch()
@@ -1451,6 +1849,9 @@ class FollowingPage(BasePage):
         size = self._batch_size(kind)
         batch_ids = ids[index:index + size]
         b["in_flight"] = list(batch_ids)
+        hub_task_id = b.get("hub_task_id")
+        if hub_task_id and batch_ids:
+            progress_hub().update(hub_task_id, detail=self._hub_name(batch_ids[0]))
         for cid in batch_ids:
             self._busy_ids[cid] = kind
         self._render_actions()
@@ -1488,7 +1889,13 @@ class FollowingPage(BasePage):
             self._accumulate_import(b, res, batch_ids)
         else:
             self._accumulate_refresh(b, res, batch_ids)
-        index = _safe_int(b.get("index"), 0)
+        base_index = _safe_int(b.get("index"), 0)
+        hub_task_id = b.get("hub_task_id")
+        if hub_task_id:
+            hub = progress_hub()
+            for offset, cid in enumerate(batch_ids, 1):
+                hub.update(hub_task_id, done=base_index + offset, detail=self._hub_name(cid))
+        index = base_index
         b["index"] = min(len(b.get("ids") or []), index + len(batch_ids))
         b["done"] = b["index"]
         self._render_actions()
@@ -1569,7 +1976,13 @@ class FollowingPage(BasePage):
         msg = _err_text(exc)
         b["counts"]["errors"] += len(batch_ids)
         self._add_batch_error(b, msg)
-        index = _safe_int(b.get("index"), 0)
+        base_index = _safe_int(b.get("index"), 0)
+        hub_task_id = b.get("hub_task_id")
+        if hub_task_id:
+            hub = progress_hub()
+            for offset, cid in enumerate(batch_ids, 1):
+                hub.update(hub_task_id, done=base_index + offset, detail=self._hub_name(cid))
+        index = base_index
         b["index"] = min(len(b.get("ids") or []), index + len(batch_ids))
         b["done"] = b["index"]
         b["aborted"] = True
@@ -1596,6 +2009,14 @@ class FollowingPage(BasePage):
         )
         self._last_summary = {"label": summary_label, "detail": summary_detail, "kind": kind}
         self._batch = None
+        hub_task_id = b.get("hub_task_id")
+        if hub_task_id:
+            hub_ok = (
+                not cancelled and not aborted
+                and _safe_int((b.get("counts") or {}).get("errors")) == 0
+            )
+            hub_summary = f"{summary_label} · {summary_detail}" if summary_detail else summary_label
+            progress_hub().finish(hub_task_id, hub_summary, hub_ok)
         self._render_actions()
         self._sync_row_states()
         self._toast(toast_text, toast_kind)
@@ -1607,7 +2028,7 @@ class FollowingPage(BasePage):
 
     def _compose_batch_outcome(self, b: dict, cancelled: bool, aborted: bool) -> tuple[str, str, str, str]:
         kind = b["kind"]
-        label = BATCH_LABELS.get(kind, kind)
+        label = self._batch_label(b)
         c = b.get("counts") or {}
         done = _safe_int(b.get("done"), 0)
         total = _safe_int(b.get("total"), 0)
@@ -1713,5 +2134,5 @@ class FollowingPage(BasePage):
 
 __all__ = [
     "FollowingPage", "PAGE_SIZE", "REFRESH_BATCH", "IMPORT_BATCH",
-    "STATUS_OPTIONS",
+    "STATUS_OPTIONS", "QUICK_OPTIONS", "PENDING_BATCH_LABEL",
 ]

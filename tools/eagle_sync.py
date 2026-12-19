@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -69,9 +70,26 @@ ITEM_ID_MAX_LEN = 64
 ITEM_ID_PREFIX = "full_"
 PREVIEW_ID_PREFIX = "shu_"
 
-ADD_WAIT_TIMEOUT = 25.0
+
+def _env_number(name: str, default: float, low: float, high: float) -> float:
+    """读取可选的环境调参；非法值回退默认值并夹在安全范围内。"""
+    try:
+        raw = os.environ.get(name, "")
+        value = float(raw) if raw else float(default)
+    except (TypeError, ValueError):
+        value = float(default)
+    if value != value:  # NaN
+        value = float(default)
+    return max(low, min(high, value))
+
+
+# 新增是主要瓶颈：旧实现逐项串行，并且给失败条目固定等待 25s+15s。
+# 现在默认 4 路并发 + thread-local Session；单个失败条目等待缩短，但仍覆盖
+# 正常 Eagle 本地落盘延迟。可通过环境变量调参，无需改 server.py。
+SYNC_WORKERS = int(_env_number("EAGLE_SYNC_WORKERS", 4, 1, 8))
+ADD_WAIT_TIMEOUT = _env_number("EAGLE_SYNC_ADD_TIMEOUT", 15.0, 2.0, 120.0)
 ADD_DUPLICATE_CHECK_TIMEOUT = 0.8
-RESTORE_WAIT_TIMEOUT = 15.0
+RESTORE_WAIT_TIMEOUT = _env_number("EAGLE_SYNC_RESTORE_TIMEOUT", 8.0, 2.0, 120.0)
 TRASH_WORKERS = 4
 TRASH_PASSES = 2
 TRASH_SETTLE_SECONDS = 0.25
@@ -130,8 +148,26 @@ class EagleError(RuntimeError):
     """Eagle 接口或同步流程的可读错误。"""
 
 
+_LOG_LOCK = threading.Lock()
+_HTTP_LOCAL = threading.local()
+
+
 def log(message: str) -> None:
-    print(f"[eagle_sync] {message}", flush=True)
+    # 并发 worker 会同时写日志；加锁避免多行粘连/交错。
+    with _LOG_LOCK:
+        print(f"[eagle_sync] {message}", flush=True)
+
+
+def _http_session() -> requests.Session:
+    """每个工作线程复用一个 requests.Session（连接池/keep-alive），降低连接开销。
+
+    requests.Session 不保证跨线程安全，因此不共享全局 Session。
+    """
+    session = getattr(_HTTP_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        _HTTP_LOCAL.session = session
+    return session
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +235,9 @@ def _eagle_once(
         query.update(payload)
         body = None
     try:
-        resp = requests.request(method.upper(), url, params=query or None, json=body, timeout=timeout)
+        resp = _http_session().request(
+            method.upper(), url, params=query or None, json=body, timeout=timeout,
+        )
     except requests.RequestException as exc:
         raise EagleError(
             f"无法连接 Eagle API（{url}）：请确认 Eagle 已启动且 API V2 服务开启。"
@@ -929,6 +967,64 @@ def wait_for_live_item(
         time.sleep(min(interval, remaining))
 
 
+def add_from_path(
+    image_path: Any,
+    wanted: Dict[str, Any],
+    timeout: float = 60.0,
+    wait_timeout: Optional[float] = None,
+) -> Dict[str, Any]:
+    """把本地临时图片按已构造的 wanted 加入 Eagle，返回 live 条目。
+
+    供爬虫直传 Eagle 使用（app/eagle_media.py）：与 ``_sync_one_entry`` 的新增分支
+    使用同一 ``/api/v2/item/add`` 负载与等待逻辑；已 live 时直接返回，不重复添加。
+    """
+    item_id = str(wanted.get("id") or "").strip()
+    if not item_id:
+        raise EagleError("add_from_path 需要 wanted 中包含有效 id。")
+    folder_id = str((wanted.get("folders") or [""])[0] or "")
+    try:
+        live = get_live_item(item_id, timeout=min(8.0, max(2.0, float(timeout) / 2.0)))
+    except EagleError:
+        live = None
+    if live is not None and not live.get("isDeleted"):
+        return live
+
+    entry = {"id": item_id, "image": str(image_path)}
+    add_error: Optional[EagleError] = None
+    try:
+        eagle_call(
+            "POST", "/api/v2/item/add", _add_payload(entry, wanted),
+            timeout=timeout, attempts=1,
+        )
+    except EagleError as exc:
+        add_error = exc
+
+    # 无论 add 返回成功还是超时/报错，都短轮询确认 live（Eagle 偶发先落盘后响应）。
+    try:
+        live = wait_for_live_item(
+            item_id, folder_id,
+            timeout=wait_timeout if wait_timeout is not None else ADD_WAIT_TIMEOUT,
+        )
+    except EagleError as exc:
+        if add_error is not None:
+            raise add_error
+        raise exc
+    if live is not None and not live.get("isDeleted"):
+        return live
+
+    # 可能是同 id 旧条目在回收站：尝试恢复后再确认。
+    try:
+        _restore_item(item_id, wanted, folder_id)
+        live = wait_for_live_item(item_id, folder_id, timeout=ADD_WAIT_TIMEOUT)
+        if live is not None and not live.get("isDeleted"):
+            return live
+    except EagleError:
+        pass
+    if add_error is not None:
+        raise EagleError("Eagle 新增条目失败（%s）：%s" % (item_id, add_error))
+    raise EagleError("Eagle 新增条目超时：%s（%s）" % (item_id, wanted.get("name") or ""))
+
+
 # ---------------------------------------------------------------------------
 # 爬虫作品读取 / 期望集合
 # ---------------------------------------------------------------------------
@@ -1007,7 +1103,10 @@ def build_artist_plans(
     """纯读取：生成所有爬虫画师的期望计划（不受 limit 影响）及被选中的处理子集。
 
     返回 (all_active_plans, selected_plans, summary)。
-    每件作品只有在 image 指向本地存在文件时才进入 entries/expected_ids。
+    每件作品进入 entries/expected_ids 的方式：
+    * 已带 ``eagle_item_id``（爬虫已直接入 Eagle / 已迁移）：视为 Eagle 原生条目，
+      entry 标 ``eagle_native=True``，不再要求本地图片，同步时只更新元数据；
+    * 其余旧作品：只有 image 指向本地存在文件时才进入 entries/expected_ids。
     """
     active: List[Dict[str, Any]] = []
     seen_scopes: Set[str] = set()
@@ -1028,11 +1127,19 @@ def build_artist_plans(
         duplicates = 0
         for idx, work in enumerate(works):
             key = _work_key(work) or f"idx_{idx}"
-            item_id = make_item_id(scope, key)
+            eagle_item_id = str(work.get("eagle_item_id") or "").strip()
+            eagle_native = bool(eagle_item_id and re.match(r"^[A-Za-z0-9_-]{1,160}$", eagle_item_id))
+            item_id = eagle_item_id if eagle_native else make_item_id(scope, key)
             if item_id in seen_ids:
                 duplicates += 1
                 continue
             seen_ids.add(item_id)
+            if eagle_native:
+                entries.append({
+                    "id": item_id, "key": key, "work": work, "image": "",
+                    "eagle_native": True,
+                })
+                continue
             image_path = _work_image_path(work)
             if image_path is None:
                 raw_image = work.get("image")
@@ -1763,7 +1870,145 @@ def _summarize_planned_counts(state: Dict[str, Any]) -> str:
     return "，".join(f"{k}={state.get(k, 0)}" for k in keys)
 
 
-def _sync_impl(prev_state: Dict[str, Any], dry_run: bool, limit: Optional[int]) -> Dict[str, Any]:
+def _sync_one_entry(
+    plan: Dict[str, Any],
+    entry: Dict[str, Any],
+    folder_id: str,
+    live: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """在 worker 线程内调和单个期望条目；只读入口快照，不修改全局计数。
+
+    返回增量的 added/restored/existing/updated、可读日志行与 failures，
+    由主线程汇总；单条异常不抛出到线程池外，保证其它条目继续。
+    """
+    item_id = str(entry["id"])
+    scope = str(plan["artist_id"])
+    wanted = build_item(
+        plan["artist"], entry["work"], folder_id, item_id=item_id,
+        scope=scope, category=plan["category"],
+    )
+    out: Dict[str, Any] = {
+        "id": item_id, "name": wanted["name"], "added": 0, "restored": 0,
+        "existing": 0, "updated": 0, "failures": [], "logs": [],
+    }
+    name = wanted["name"]
+    if entry.get("eagle_native") and live is None:
+        # Eagle 原生条目（本地不再保存图片）被手动删除/回收站中：不能重新下载本地图，
+        # 记为失败让上层 per-item failure 计数，清理保护仍由 expected_ids 覆盖。
+        error_text = "Eagle 原生条目不存在或已被删除（缺少本地图片，无法自动重建）"
+        out["failures"].append({"id": item_id, "action": "eagle_native_missing", "error": error_text})
+        out["logs"].append(f"  ! Eagle 原生条目缺失：{item_id}：{error_text}")
+        return out
+
+    if live is not None:
+        # 已有条目：先统计 existing，再仅在字段有差异时发一次 update。
+        out["existing"] = 1
+        changes = item_metadata_diff(live, wanted, folder_id)
+        if changes:
+            try:
+                update_item_metadata(item_id, wanted, folder_id)
+                out["updated"] = 1
+                out["logs"].append(f"  ~ 更新 {','.join(changes)}：{name}（{item_id}）")
+            except EagleError as exc:
+                out["failures"].append({"id": item_id, "action": "update", "error": str(exc)})
+                out["logs"].append(f"  ! 更新失败：{item_id}：{exc}")
+        return out
+
+    # 新增；add 后等待 live；失败时尝试用 item/update isDeleted:false 恢复同 id 回收站条目。
+    add_error: Optional[EagleError] = None
+    wait_error: Optional[EagleError] = None
+    live = None
+    used_restore = False
+    try:
+        eagle_call(
+            "POST", "/api/v2/item/add", _add_payload(entry, wanted),
+            timeout=60.0, attempts=1,
+        )
+    except EagleError as exc:
+        add_error = exc
+
+    if add_error is None:
+        try:
+            live = wait_for_live_item(item_id, folder_id, timeout=ADD_WAIT_TIMEOUT)
+        except EagleError as exc:
+            wait_error = exc
+            live = None
+    else:
+        # 可能已 live（如上一轮恢复/并发同名 id），先短查；不存在再恢复。
+        try:
+            live = wait_for_live_item(item_id, folder_id, timeout=ADD_DUPLICATE_CHECK_TIMEOUT)
+        except EagleError:
+            live = None
+
+    if live is None:
+        # 可能是之前被回收的旧 full 条目（或被手动移入回收站）：恢复同 id。
+        try:
+            _restore_item(item_id, wanted, folder_id)
+        except EagleError as restore_exc:
+            errors = []
+            if add_error is not None:
+                errors.append(f"item/add 失败：{add_error}")
+            if wait_error is not None:
+                errors.append(f"等待新增条目失败：{wait_error}")
+            errors.append(f"尝试从回收站恢复失败：{restore_exc}")
+            message = "；".join(errors)
+            out["failures"].append({"id": item_id, "action": "add", "error": message})
+            out["logs"].append(f"  ! 新增失败：{item_id}：{message}")
+            return out
+        used_restore = True
+        try:
+            live = wait_for_live_item(item_id, folder_id, timeout=RESTORE_WAIT_TIMEOUT)
+        except EagleError as exc:
+            out["failures"].append({
+                "id": item_id, "action": "add",
+                "error": f"恢复请求已发送但等待条目失败：{exc}",
+            })
+            out["logs"].append(f"  ! 恢复后等待失败：{item_id}：{exc}")
+            return out
+        if live is None:
+            errors = []
+            if add_error is not None:
+                errors.append(f"item/add 失败：{add_error}")
+            if wait_error is not None:
+                errors.append(f"等待新增条目失败：{wait_error}")
+            errors.append("已尝试从回收站恢复但条目仍不可见")
+            message = "；".join(errors)
+            out["failures"].append({"id": item_id, "action": "add", "error": message})
+            out["logs"].append(f"  ! 新增失败：{item_id}：{message}")
+            return out
+
+    # 新增/恢复后如果 API 没有完整应用元数据（常见于 add 仅返回 id），补齐差异。
+    if live is not None and item_metadata_dirty(live, wanted, folder_id):
+        try:
+            update_item_metadata(item_id, wanted, folder_id)
+            out["updated"] = 1
+        except EagleError as exc:
+            out["failures"].append({
+                "id": item_id, "action": "add",
+                "error": f"条目已出现但补齐元数据/归属失败：{exc}",
+            })
+            out["logs"].append(f"  ! 新增后补齐失败：{item_id}：{exc}")
+            return out
+
+    if used_restore:
+        out["restored"] = 1
+        out["logs"].append(f"  ↺ 从回收站恢复：{name}（{item_id}）")
+    elif add_error is not None:
+        # add 报错但条目短查已 live：按已有条目处理（上方已补齐差异）。
+        out["existing"] = 1
+        out["logs"].append(f"  = add 报错但条目已存在，按已有处理：{item_id}（{add_error}）")
+    else:
+        out["added"] = 1
+        out["logs"].append(f"  + 新增：{name}（{item_id}）")
+    return out
+
+
+def _sync_impl(
+    prev_state: Dict[str, Any],
+    dry_run: bool,
+    limit: Optional[int],
+    workers: Optional[int] = None,
+) -> Dict[str, Any]:
     curated = load_curated_artists()
     all_plans, selected_plans, summary = build_artist_plans(curated, limit=limit)
     expected_ids: Set[str] = set(summary["expected_ids"])
@@ -1937,6 +2182,13 @@ def _sync_impl(prev_state: Dict[str, Any], dry_run: bool, limit: Optional[int]) 
                     scope=plan["artist_id"], category=plan["category"],
                 )
                 live = existing_by_id.get(entry["id"])
+                if entry.get("eagle_native") and live is None:
+                    failures.append({
+                        "id": entry["id"], "artist_id": plan["artist_id"],
+                        "action": "eagle_native_missing",
+                        "error": "Eagle 原生条目不存在或已被删除（缺少本地图片，无法自动重建）",
+                    })
+                    continue
                 if live is not None:
                     existing_count += 1
                     changes = item_metadata_diff(live, wanted, folder_id)
@@ -2052,6 +2304,8 @@ def _sync_impl(prev_state: Dict[str, Any], dry_run: bool, limit: Optional[int]) 
     log(f"爬虫画师 {all_active_count} 位，本次处理 {len(selected_plans)} 位；期望条目 {len(expected_ids)} 件（跳过缺失图片 {skipped_missing} 件）。")
     log(f"根内现有 {len(root_items)} 件：计划回收 {len(to_trash)} 件（旧预览 {preview_planned} 件），保护 {len(protected)} 件。")
 
+    worker_count = SYNC_WORKERS if workers is None else max(1, min(8, int(workers)))
+    tasks: List[Tuple[Dict[str, Any], Dict[str, Any], str]] = []
     for artist_index, plan in enumerate(selected_plans, start=1):
         scope = plan["artist_id"]
         assignment = assignments.get(scope)
@@ -2059,105 +2313,53 @@ def _sync_impl(prev_state: Dict[str, Any], dry_run: bool, limit: Optional[int]) 
             continue
         folder = assignment["node"]
         folder_id = str(folder.get("id") or "")
-        log(f"处理画师 [{artist_index}/{len(selected_plans)}] {plan.get('name')} · {plan['category']}（{scope}）：完整作品 {len(plan['entries'])} 件，缺失图片 {plan['missing_count']} 件")
+        log(
+            f"处理画师 [{artist_index}/{len(selected_plans)}] {plan.get('name')} · {plan['category']}"
+            f"（{scope}）：完整作品 {len(plan['entries'])} 件，缺失图片 {plan['missing_count']} 件"
+        )
         for entry in plan["entries"]:
-            item_id = entry["id"]
-            wanted = build_item(
-                plan["artist"], entry["work"], folder_id, item_id=item_id,
-                scope=scope, category=plan["category"],
-            )
-            live = existing_by_id.get(item_id)
-            if live is not None:
-                existing_count += 1
-                changes = item_metadata_diff(live, wanted, folder_id)
-                if changes:
-                    try:
-                        update_item_metadata(item_id, wanted, folder_id)
-                        updated += 1
-                        log(f"  ~ 更新 {','.join(changes)}：{wanted['name']}（{item_id}）")
-                    except EagleError as exc:
-                        failures.append({"id": item_id, "action": "update", "error": str(exc)})
-                        log(f"  ! 更新失败：{item_id}：{exc}")
-                continue
+            tasks.append((plan, entry, folder_id))
 
-            # 新增；add 后等待 live；失败时尝试用 item/update isDeleted:false 恢复同 id 回收站条目。
-            add_error: Optional[EagleError] = None
-            wait_error: Optional[EagleError] = None
-            live = None
-            used_restore = False
-            try:
-                eagle_call(
-                    "POST", "/api/v2/item/add", _add_payload(entry, wanted),
-                    timeout=60.0, attempts=1,
-                )
-            except EagleError as exc:
-                add_error = exc
+    # 新增/恢复/更新彼此独立，按工作线程并发；已有条目走轻量 diff 或一次 update。
+    # 主线程汇总计数与失败，单条异常只影响该条；回收阶段仍独立并发并校验。
+    def run_task(task: Tuple[Dict[str, Any], Dict[str, Any], str]) -> Dict[str, Any]:
+        plan, entry, folder_id = task
+        item_id = str(entry["id"])
+        try:
+            return _sync_one_entry(plan, entry, folder_id, existing_by_id.get(item_id))
+        except Exception as exc:  # noqa: BLE001 - 单条失败不拖垮整轮同步
+            title = str((entry.get("work") or {}).get("title") or item_id)
+            message = f"处理条目异常（{type(exc).__name__}）：{exc}"
+            return {
+                "id": item_id, "name": title, "added": 0, "restored": 0,
+                "existing": 0, "updated": 0,
+                "failures": [{"id": item_id, "action": "add", "error": message}],
+                "logs": [f"  ! 新增失败：{item_id}：{message}"],
+            }
 
-            if add_error is None:
-                try:
-                    live = wait_for_live_item(item_id, folder_id, timeout=ADD_WAIT_TIMEOUT)
-                except EagleError as exc:
-                    wait_error = exc
-                    live = None
-            else:
-                # 可能已 live（如上一轮恢复/并发同名 id），先短查；不存在再恢复。
-                try:
-                    live = wait_for_live_item(item_id, folder_id, timeout=ADD_DUPLICATE_CHECK_TIMEOUT)
-                except EagleError:
-                    live = None
+    def consume(result: Dict[str, Any]) -> None:
+        nonlocal added, restored, existing_count, updated
+        added += int(result.get("added") or 0)
+        restored += int(result.get("restored") or 0)
+        existing_count += int(result.get("existing") or 0)
+        updated += int(result.get("updated") or 0)
+        for failure in result.get("failures") or []:
+            failures.append(failure)
+        for line in result.get("logs") or []:
+            log(line)
 
-            if live is None:
-                # 可能是之前被回收的旧 full 条目（或被手动移入回收站）：恢复同 id。
-                try:
-                    _restore_item(item_id, wanted, folder_id)
-                except EagleError as restore_exc:
-                    errors = []
-                    if add_error is not None:
-                        errors.append(f"item/add 失败：{add_error}")
-                    if wait_error is not None:
-                        errors.append(f"等待新增条目失败：{wait_error}")
-                    errors.append(f"尝试从回收站恢复失败：{restore_exc}")
-                    failures.append({"id": item_id, "action": "add", "error": "；".join(errors)})
-                    log(f"  ! 新增失败：{item_id}：{'；'.join(errors)}")
-                    continue
-                used_restore = True
-                try:
-                    live = wait_for_live_item(item_id, folder_id, timeout=RESTORE_WAIT_TIMEOUT)
-                except EagleError as exc:
-                    failures.append({"id": item_id, "action": "add", "error": f"恢复请求已发送但等待条目失败：{exc}"})
-                    log(f"  ! 恢复后等待失败：{item_id}：{exc}")
-                    continue
-                if live is None:
-                    errors = []
-                    if add_error is not None:
-                        errors.append(f"item/add 失败：{add_error}")
-                    if wait_error is not None:
-                        errors.append(f"等待新增条目失败：{wait_error}")
-                    errors.append("已尝试从回收站恢复但条目仍不可见")
-                    failures.append({"id": item_id, "action": "add", "error": "；".join(errors)})
-                    log(f"  ! 新增失败：{item_id}：{'；'.join(errors)}")
-                    continue
-
-            # 新增/恢复后如果 API 没有完整应用元数据（常见于 add 仅返回 id），补齐差异。
-            if live is not None and item_metadata_dirty(live, wanted, folder_id):
-                try:
-                    update_item_metadata(item_id, wanted, folder_id)
-                    updated += 1
-                except EagleError as exc:
-                    failures.append({"id": item_id, "action": "add", "error": f"条目已出现但补齐元数据/归属失败：{exc}"})
-                    log(f"  ! 新增后补齐失败：{item_id}：{exc}")
-                    continue
-
-            if used_restore:
-                restored += 1
-                log(f"  ↺ 从回收站恢复：{wanted['name']}（{item_id}）")
-            elif add_error is not None:
-                # add 报错但条目短查已 live：按已有条目处理（上方已补齐差异）。
-                existing_count += 1
-                log(f"  = add 报错但条目已存在，按已有处理：{item_id}（{add_error}）")
-            else:
-                added += 1
-                log(f"  + 新增：{wanted['name']}（{item_id}）")
+    log(
+        f"开始处理 {len(tasks)} 件期望条目（并发 {worker_count}；单条等待 add={ADD_WAIT_TIMEOUT:g}s/"
+        f"restore={RESTORE_WAIT_TIMEOUT:g}s，失败条目不再独占整轮）…"
+    )
+    if worker_count <= 1 or len(tasks) <= 1:
+        for task in tasks:
+            consume(run_task(task))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+            futures = [executor.submit(run_task, task) for task in tasks]
+            for future in concurrent.futures.as_completed(futures):
+                consume(future.result())
 
     # ------------------------------ 清理回收 ------------------------------
     final_root_items: Dict[str, Dict[str, Any]] = root_items
@@ -2311,14 +2513,18 @@ def _compose_message(
     return msg
 
 
-def sync(dry_run: bool = False, limit: Optional[int] = None) -> Dict[str, Any]:
+def sync(
+    dry_run: bool = False,
+    limit: Optional[int] = None,
+    workers: Optional[int] = None,
+) -> Dict[str, Any]:
     """执行同步。dry_run=True 完全只读、不写任何文件。返回 state 字典。
 
     Eagle 连接/致命接口失败：真实运行写 status=error 的 state 后返回；dry-run 抛 EagleError。
     """
     prev_state = load_state()
     try:
-        return _sync_impl(prev_state, dry_run=dry_run, limit=limit)
+        return _sync_impl(prev_state, dry_run=dry_run, limit=limit, workers=workers)
     except EagleError as exc:
         if dry_run:
             raise
@@ -2350,6 +2556,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--limit", type=_positive_int, default=None, metavar="N",
         help="仅处理前 N 位爬虫画师的新增/更新；清理仍按完整爬虫列表保护期望条目（完整同步请不要使用）",
     )
+    parser.add_argument(
+        "--workers", type=_positive_int, default=None, metavar="N",
+        help=f"真实运行的新增/更新并发数（1–8，默认 {SYNC_WORKERS}；环境变量 EAGLE_SYNC_WORKERS 可调，dry-run 忽略）",
+    )
     return parser.parse_args(argv)
 
 
@@ -2365,7 +2575,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 pass
     args = parse_args(argv)
     try:
-        state = sync(dry_run=args.dry_run, limit=args.limit)
+        state = sync(dry_run=args.dry_run, limit=args.limit, workers=args.workers)
     except EagleError as exc:
         log(f"错误：{exc}")
         return 1

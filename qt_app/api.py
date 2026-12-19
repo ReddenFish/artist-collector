@@ -115,6 +115,10 @@ class ApiClient:
     def crawler(self) -> dict:
         return self.get("/api/crawler", timeout=15)
 
+    def crawler_status(self) -> dict:
+        """全局抓取 + Eagle 同步进度；详情轮询用它显示阶段/计数，不再只看详情里的 running。"""
+        return self.get("/api/crawler/status", timeout=10)
+
     def eagle_folders(self) -> dict:
         return self.get("/api/eagle/folders", timeout=20)
 

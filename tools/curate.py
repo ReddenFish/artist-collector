@@ -548,7 +548,7 @@ def _preserve_existing(artist: dict, old: dict | None, editable: set[str]) -> No
     # 文件夹归属、收藏、置顶同样只能由用户在 App 中修改，重建时无条件保留（含空值/False）。
     for key in (
         "crawler_targets", "crawler_count", "crawler_last", "custom_links",
-        "folder_id", "is_favorite", "is_pinned",
+        "folder_id", "is_favorite", "is_pinned", "color",
     ):
         if key in old:
             artist[key] = copy.deepcopy(old[key])
@@ -682,6 +682,7 @@ def build_imported(existing_by_id: dict, now: str) -> list[dict]:
             "folder_id": clean(item.get("folder_id")),
             "is_favorite": item.get("is_favorite") if isinstance(item.get("is_favorite"), bool) else False,
             "is_pinned": item.get("is_pinned") if isinstance(item.get("is_pinned"), bool) else False,
+            "color": item.get("color") if isinstance(item.get("color"), str) else "",
         }
         for key in ("crawler_targets", "crawler_count", "crawler_last", "custom_links"):
             if key in item:

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import inspect
 import json
 import math
 import os
@@ -92,6 +93,14 @@ try:
     import media_repair as media_repair_api
 except Exception:  # pragma: no cover - 图片修复模块缺失时 /api/eagle/repair-images 返回 503
     media_repair_api = None
+try:
+    import eagle_media as eagle_media_api
+except Exception:  # pragma: no cover - Eagle 媒体直读模块缺失时相关路由返回 503
+    eagle_media_api = None
+try:
+    import crawl_links as crawl_links_api
+except Exception:  # pragma: no cover - 关联链接 sidecar 模块缺失时仅返回空列表
+    crawl_links_api = None
 try:
     from curated_lock import (
         acquire as acquire_curated_lock,
@@ -177,7 +186,9 @@ MIN_INTERVAL_HOURS = 0.25
 MAX_INTERVAL_HOURS = 720
 INTERVAL_OPTIONS = [1, 6, 12, 24, 72]
 
-PATCH_ALLOWED_FIELDS = ("tags", "style_tags", "sub_tags", "notes_note", "name", "bio", "main_tag", "profile_url", "category", "categories", "custom_links", "folder_id", "is_favorite", "is_pinned")
+PATCH_ALLOWED_FIELDS = ("tags", "style_tags", "sub_tags", "notes_note", "name", "bio", "main_tag", "profile_url", "category", "categories", "custom_links", "folder_id", "is_favorite", "is_pinned", "is_master", "color")
+# 画师列表颜色标签：空字符串表示无颜色；其余仅允许这 8 个固定键（与前端色条/右键菜单一致）。
+ARTIST_COLORS = ("red", "orange", "yellow", "green", "blue", "purple", "pink", "gray")
 MAX_TAGS = 30
 MAX_TAG_LEN = 40
 MAX_NOTE_LEN = 2000
@@ -1106,7 +1117,7 @@ def normalize_artist(raw, index=0, folders=None):
 
     ``folders`` 传入文件夹列表时，返回的 ``folder_id`` 为 effective 归属（显式合法
     folder_id 优先，否则按 main_tag 映射默认根）；不传时保留原始显式 folder_id。
-    ``is_favorite`` / ``is_pinned`` 默认 False；原始字段仍按原结构保留。
+    ``is_favorite`` / ``is_pinned`` / ``is_master`` 默认 False；原始字段仍按原结构保留。
     """
     src = raw if isinstance(raw, dict) else {}
     aid = to_str(src.get("id")).strip() or "artist_%03d" % (index + 1)
@@ -1154,6 +1165,10 @@ def normalize_artist(raw, index=0, folders=None):
     is_artist = as_bool(src.get("is_artist"), default=(main_tag == "插画师"))
     is_favorite = as_bool(src.get("is_favorite"), default=False)
     is_pinned = as_bool(src.get("is_pinned"), default=False)
+    is_master = as_bool(src.get("is_master"), default=False)
+    # 颜色标签为后加字段：历史数据缺失/非字符串/非 8 色键时按无颜色 "" 返回，不回写磁盘。
+    raw_color = src.get("color")
+    color = raw_color if isinstance(raw_color, str) and raw_color in ARTIST_COLORS else ""
     raw_folder_id = to_str(src.get("folder_id")).strip()
     effective_folder_id = raw_folder_id
     if folders is not None and folders_api is not None:
@@ -1190,6 +1205,8 @@ def normalize_artist(raw, index=0, folders=None):
         "folder_id": effective_folder_id,
         "is_favorite": is_favorite,
         "is_pinned": is_pinned,
+        "is_master": is_master,
+        "color": color,
         "aliases": _collect_aliases(src),
         "representative_works": works,
         "social_links": links,
@@ -1549,6 +1566,82 @@ def _crawler_works_path(cfg, artist_id):
     return cfg.data_dir / "crawler" / "works" / (safe + ".json")
 
 
+_ALBUM_PAGE_SUFFIX_RE = re.compile(r"_p(\d+)$", re.IGNORECASE)
+_ALBUM_SOURCES = ("pixiv", "artstation")
+
+
+def annotate_album_fields(works):
+    """给爬虫作品补充相册/多图分组字段（不写盘，兼容旧 works 文件）。
+
+    Pixiv 多页作品在 works 中拆成 ``{id}_p0, {id}_p1, ...``；ArtStation 多图
+    项目在展开资产后同样使用 ``{hash}_pN``。同一 base 归为一本相册：
+      album_id     相册标识（Pixiv=作品数字 id；ArtStation=hash/project id）
+      album_index  0 基页序号
+      album_count  期望页数（至少为实际抓到的同组作品数）
+      is_album     album_count > 1
+    其它来源不参与相册折叠（album_count=1 / is_album=False）。
+    """
+    if not isinstance(works, list):
+        return works
+    groups = {}
+    meta = {}
+    for pos, work in enumerate(works):
+        if not isinstance(work, dict):
+            continue
+        source = to_str(work.get("source") or "").strip().lower()
+        album_id = ""
+        idx = 0
+        declared = 1
+        if source in _ALBUM_SOURCES:
+            if source == "pixiv":
+                wid = to_str(work.get("work_id") or work.get("id") or work.get("key") or "").strip()
+                m = _ALBUM_PAGE_SUFFIX_RE.search(wid)
+                base = _ALBUM_PAGE_SUFFIX_RE.sub("", wid) if m else wid
+                if not base:
+                    base = to_str(work.get("hash_id") or "").strip()
+                if m:
+                    idx = int(m.group(1))
+                else:
+                    idx = max(0, to_int(work.get("media_index"), 1) - 1)
+                declared = max(1, to_int(work.get("page_count"), 1))
+            else:
+                # 与抓取端 crawler_sites_art_bili 落盘的 album_id 保持一致：
+                # ArtStation 的稳定作品标识是 hash_id（URL 中的 hash）；project_id
+                # 是站内数字 id，只作为旧数据缺失 hash_id 时的回退。
+                base = to_str(work.get("hash_id") or work.get("project_id") or "").strip()
+                wid = to_str(work.get("work_id") or work.get("id") or work.get("key") or "").strip()
+                m = _ALBUM_PAGE_SUFFIX_RE.search(wid)
+                if not base:
+                    base = _ALBUM_PAGE_SUFFIX_RE.sub("", wid) if m else wid
+                if m:
+                    idx = int(m.group(1))
+                else:
+                    idx = max(0, to_int(work.get("media_index"), 1) - 1)
+                declared = max(1, to_int(work.get("assets_count") or work.get("page_count"), 1))
+            album_id = base
+            groups.setdefault((source, album_id), []).append(work)
+            meta[id(work)] = (album_id, idx, declared, pos)
+    # 实际组内数量优先（下载失败时也如实反映）；但对 Pixiv 声明页数多于实际时，
+    # 仍保留声明值以便前端显示“应有 N 张”，不会把未下载的页凭空造出来。
+    group_counts = {}
+    for key, members in groups.items():
+        declared_max = max((meta[id(w)][2] for w in members), default=1)
+        group_counts[key] = max(declared_max, len(members))
+    for work in works:
+        if not isinstance(work, dict):
+            continue
+        info = meta.get(id(work))
+        if info is None:
+            continue
+        album_id, idx, _declared, _pos = info
+        count = group_counts.get((to_str(work.get("source") or "").strip().lower(), album_id), 1)
+        work["album_id"] = album_id
+        work["album_index"] = idx
+        work["album_count"] = count
+        work["is_album"] = bool(count > 1)
+    return works
+
+
 def load_crawler_works_doc(cfg, artist_id):
     """读取一个画师的完整作品文件；不存在返回 None。"""
     path = _crawler_works_path(cfg, artist_id)
@@ -1562,8 +1655,115 @@ def load_crawler_works_doc(cfg, artist_id):
         return None
     works = [dict(item) for item in (doc.get("works") or []) if isinstance(item, dict)]
     doc = dict(doc)
-    doc["works"] = works
+    doc["works"] = annotate_album_fields(works)
     return doc
+
+
+COVER_WORKS_LIMIT = 6
+_COVER_PAGE_SUFFIX_RE = re.compile(r"_p\d+$", re.IGNORECASE)
+_COVER_INDEX_SUFFIX_RE = re.compile(r"_\d+$")
+_COVER_CACHE_LOCK = threading.Lock()
+_COVER_CACHE = {}
+_COVER_CACHE_MAX = 512
+
+
+def _cover_base_work_id(work):
+    """返回作品去重用的 base work_id（去掉多页后缀）。
+
+    Pixiv 多页作品使用 ``{id}_p{0-based}``（crawler_works 中同作品各页连续）；
+    Twitter/小红书/B站等来源的多图帖使用 ``{id}_{1-based}``，并带 page_count>1。
+    单页作品原样返回；缺少 work_id 时退化为 key/id/url，保证仍能去重。
+    """
+    if not isinstance(work, dict):
+        return ""
+    wid = to_str(work.get("work_id") or work.get("id") or work.get("key") or "").strip()
+    if not wid:
+        wid = to_str(work.get("url") or work.get("page_url") or "").strip()
+        return ("url:" + wid) if wid else ""
+    base = _COVER_PAGE_SUFFIX_RE.sub("", wid)
+    if base == wid and to_int(work.get("page_count"), 0) > 1:
+        stripped = _COVER_INDEX_SUFFIX_RE.sub("", wid)
+        if stripped:
+            base = stripped
+    return base or wid
+
+
+def build_cover_works(works, limit=COVER_WORKS_LIMIT):
+    """从按时间降序的 crawler_works 生成列表封面摘要（最多 limit 个不同作品）。
+
+    每个作品只取第一张（首页）的 image（缺失时退回 thumb），按 base work_id 去重；
+    返回项沿用 representative_works 的字段风格（image/thumb/url/title/likes/...），
+    并附加 id、work_id（base）、page_url、original_url，方便前端直接展示。
+    不修改传入的 works。
+    """
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = COVER_WORKS_LIMIT
+    if limit <= 0:
+        return []
+    items = []
+    seen = set()
+    for work in works or []:
+        if len(items) >= limit:
+            break
+        if not isinstance(work, dict):
+            continue
+        base_id = _cover_base_work_id(work)
+        if base_id and base_id in seen:
+            continue
+        if base_id:
+            seen.add(base_id)
+        image_ref = norm_image_ref(work.get("image") or work.get("thumb") or "")
+        if not image_ref:
+            # 首页无可展示图片：该作品不出封面，后续页也不顶替（保持“每作品第一张”语义）。
+            continue
+        thumb_ref = norm_image_ref(work.get("thumb") or work.get("image") or "") or image_ref
+        page_url = to_str(work.get("url") or work.get("page_url") or "").strip()
+        item = {key: copy.deepcopy(value) for key, value in work.items() if not str(key).startswith("_")}
+        item["id"] = base_id or to_str(work.get("id") or work.get("work_id") or "").strip()
+        item["work_id"] = base_id or to_str(work.get("work_id") or work.get("id") or "").strip()
+        item["image"] = image_ref
+        item["thumb"] = thumb_ref
+        item["title"] = to_str(work.get("title") or work.get("name") or "").strip()
+        item["likes"] = to_int(work.get("likes", work.get("liked_count", 0)), 0)
+        item["bookmarks"] = to_int(work.get("bookmarks", work.get("bookmark_count", 0)), 0)
+        item["url"] = page_url
+        item["page_url"] = page_url
+        item["original_url"] = to_str(work.get("original_url") or work.get("original") or "").strip()
+        item["source"] = to_str(work.get("source") or "").strip()
+        item["author"] = to_str(work.get("author") or "").strip()
+        item.setdefault("create_date", to_str(work.get("create_date") or work.get("created_at") or ""))
+        items.append(item)
+    return items
+
+
+def _cover_works_for(cfg, artist_id):
+    """读取单个画师的封面摘要（带按文件 stat 失效的内存缓存）；无爬虫作品返回 []。"""
+    path = _crawler_works_path(cfg, artist_id)
+    if path is None:
+        return []
+    try:
+        st = path.stat()
+        if not path.is_file():
+            return []
+    except OSError:
+        return []
+    sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    cache_key = str(path)
+    with _COVER_CACHE_LOCK:
+        cached = _COVER_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            return [copy.deepcopy(item) for item in cached[1]]
+    doc = load_crawler_works_doc(cfg, artist_id)
+    if doc is None:
+        return []
+    items = tuple(build_cover_works(doc.get("works") or []))
+    with _COVER_CACHE_LOCK:
+        if len(_COVER_CACHE) >= _COVER_CACHE_MAX:
+            _COVER_CACHE.pop(next(iter(_COVER_CACHE)), None)
+        _COVER_CACHE[cache_key] = (sig, items)
+    return [copy.deepcopy(item) for item in items]
 
 
 def _crawler_state_for(cfg, artist_id, works=None):
@@ -1832,6 +2032,9 @@ class Repo:
             page = ordered[offset:] if offset else ordered
         else:
             page = ordered[offset:offset + limit]
+        # 列表每项附加 cover_works（最新 ≤6 个不同作品的首页摘要）；详情/统计/磁盘数据不变。
+        for artist in page:
+            artist["cover_works"] = _cover_works_for(self.cfg, artist.get("id"))
         return {
             "ok": True,
             "available": True,
@@ -1867,7 +2070,7 @@ class Repo:
             "server_ts": int(now.timestamp()),
         }
 
-    def get_view(self, artist_id):
+    def get_view(self, artist_id, include_eagle_works=False, base_url=None):
         available, warning, doc, artists = self.snapshot()
         if not available:
             raise ApiError(404, "not_found", warning or "未找到该画师档案。", extra={"available": False})
@@ -1875,6 +2078,27 @@ class Repo:
             if artist.get("id") == artist_id:
                 works_doc = load_crawler_works_doc(self.cfg, artist_id)
                 crawler_works = works_doc.get("works", []) if works_doc else []
+                eagle_works = []
+                if include_eagle_works and eagle_media_api is not None:
+                    folder_id = to_str(artist.get("eagle_folder_id")).strip()
+                    if folder_id:
+                        try:
+                            eagle_works = eagle_media_api.folder_works(
+                                folder_id,
+                                data_dir=self.cfg.data_dir,
+                                base_url=base_url,
+                                timeout=3.0,
+                            )
+                        except Exception:
+                            # Eagle 未启动/超时不应拖垮画师详情；字段仍返回空列表。
+                            eagle_works = []
+                linked_accounts = []
+                if crawl_links_api is not None:
+                    try:
+                        linked_accounts = crawl_links_api.read_linked_accounts(self.cfg.data_dir, artist_id)
+                    except Exception:
+                        # sidecar 缺失/损坏不应拖垮画师详情；字段仍返回空列表。
+                        linked_accounts = []
                 return {
                     "ok": True,
                     "available": True,
@@ -1882,6 +2106,8 @@ class Repo:
                     "generated_at": doc.get("generated_at"),
                     "stats": build_stats(doc, artists),
                     "crawler_works": crawler_works,
+                    "eagle_works": eagle_works,
+                    "linked_accounts": linked_accounts,
                     "crawler_suggestions": _suggest_crawler_targets(artist),
                     "crawler_state": _crawler_state_for(self.cfg, artist_id, crawler_works),
                 }
@@ -2167,6 +2393,10 @@ class Repo:
                 raw_artist["is_favorite"] = fields["is_favorite"]
             if "is_pinned" in fields:
                 raw_artist["is_pinned"] = fields["is_pinned"]
+            if "is_master" in fields:
+                raw_artist["is_master"] = fields["is_master"]
+            if "color" in fields:
+                raw_artist["color"] = fields["color"]
             # 拖入/移出文件夹：文件夹归属优先，同步 canonical 主标签与 category/categories。
             if folder_id_patch is not None:
                 raw_artist["folder_id"] = folder_id_patch
@@ -2253,17 +2483,34 @@ class Repo:
             }
 
     def rename_folder(self, folder_id, body):
-        """PATCH /api/folders/<id>：仅重命名（id/层级不变，画师归属与 canonical 主标签不变）。"""
+        """PATCH /api/folders/<id>：重命名/移动/重排/调色（name、parent_id、order、color 均可选）。
+
+        仅传 name 时保持历史行为；parent_id/order 支持收藏夹拖拽重挂与同级重排。
+        color 支持 8 色键或空串清除；与 name/parent_id/order 可同时提交。
+        """
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_request", "请求体必须是 JSON 对象。")
+        if not any(key in body for key in ("name", "parent_id", "order", "color")):
+            raise ApiError(400, "empty_patch", "请求体需至少包含 name、parent_id、order、color 之一。")
         with self._curated_write_guard():
             folders = self._load_folders_strict()
             old = next((f for f in folders if f["id"] == folder_id), None)
             if old is None:
                 raise ApiError(404, "folder_not_found", "文件夹不存在（id：%s），可能已被删除，请刷新后重试。" % str(folder_id)[:80])
             old_name = old["name"]
+            old_parent = old.get("parent_id", "")
+            old_color = old.get("color", "")
+            kwargs = {}
+            if "name" in body:
+                kwargs["name"] = body.get("name")
+            if "parent_id" in body:
+                kwargs["parent_id"] = body.get("parent_id")
+            if "order" in body:
+                kwargs["order"] = body.get("order")
+            if "color" in body:
+                kwargs["color"] = body.get("color")
             try:
-                new_folders, renamed = folders_api.plan_rename_folder(folders, folder_id, body.get("name"))
+                new_folders, updated = folders_api.plan_update_folder(folders, folder_id, **kwargs)
                 self._folder_store_required().save(new_folders)
             except folders_api.FolderError as exc:
                 self._raise_folder_error(exc)
@@ -2271,8 +2518,41 @@ class Repo:
                 raise ApiError(500, "folders_save_failed", "保存文件夹数据失败：%s" % exc)
             payload = self.folders_payload()
             folder = next((f for f in payload["folders"] if f["id"] == folder_id), None)
+            rename_only = (
+                updated["name"] != old_name
+                and updated["parent_id"] == old_parent
+                and "parent_id" not in body
+                and "order" not in body
+                and "color" not in body
+            )
+            if rename_only:
+                message = "已将文件夹「%s」重命名为「%s」。" % (old_name, updated["name"])
+            else:
+                changes = []
+                if updated["name"] != old_name:
+                    changes.append("重命名为「%s」" % updated["name"])
+                if updated["parent_id"] != old_parent:
+                    if updated["parent_id"]:
+                        parent_view = next(
+                            (f for f in payload["folders"] if f["id"] == updated["parent_id"]), None
+                        )
+                        parent_name = "「%s」" % parent_view["name"] if parent_view else updated["parent_id"]
+                    else:
+                        parent_name = "顶层"
+                    changes.append("移动到%s" % parent_name)
+                if updated["parent_id"] == old_parent and "order" in body and old.get("order") != updated.get("order"):
+                    changes.append("调整顺序")
+                if "color" in body and updated.get("color", "") != old_color:
+                    if updated.get("color", ""):
+                        changes.append("设置颜色为 %s" % updated["color"])
+                    else:
+                        changes.append("清除颜色")
+                if changes:
+                    message = "已更新文件夹「%s」：%s。" % (updated["name"], "、".join(changes))
+                else:
+                    message = "文件夹「%s」已更新。" % updated["name"]
             return {
-                "ok": True, "message": "已将文件夹「%s」重命名为「%s」。" % (old_name, renamed["name"]),
+                "ok": True, "message": message,
                 "folder": folder, "folders": payload["folders"], "tree": payload["tree"], "max_depth": payload["max_depth"],
             }
 
@@ -2605,7 +2885,7 @@ def validate_artist_patch(patch):
     if not isinstance(patch, dict):
         raise ApiError(400, "invalid_patch", "请求体必须是 JSON 对象。")
     if not patch:
-        raise ApiError(400, "empty_patch", "请求体为空，请至少提供 name、bio、main_tag、sub_tags、folder_id、is_favorite、is_pinned 等可修改字段之一。")
+        raise ApiError(400, "empty_patch", "请求体为空，请至少提供 name、bio、main_tag、sub_tags、folder_id、is_favorite、is_pinned、is_master、color 等可修改字段之一。")
     unknown = [key for key in patch if key not in PATCH_ALLOWED_FIELDS]
     if unknown:
         raise ApiError(
@@ -2750,12 +3030,22 @@ def validate_artist_patch(patch):
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
             raise ApiError(400, "invalid_folder_id", "folder_id 不能包含控制字符。")
         fields["folder_id"] = text
-    for key, title in (("is_favorite", "收藏"), ("is_pinned", "置顶")):
+    for key, title in (("is_favorite", "收藏"), ("is_pinned", "置顶"), ("is_master", "大师评级")):
         if key in patch:
             value = patch[key]
             if not isinstance(value, bool):
                 raise ApiError(400, "invalid_%s" % key, "%s必须是布尔值 true 或 false。" % title)
             fields[key] = value
+    if "color" in patch:
+        value = patch["color"]
+        allowed_text = "、".join(ARTIST_COLORS)
+        if value is None:
+            raise ApiError(400, "invalid_color", "color 不能为 null；清除颜色请传空字符串 \"\"。可选颜色：%s。" % allowed_text)
+        if not isinstance(value, str):
+            raise ApiError(400, "invalid_color", "color 必须是字符串：空字符串 \"\"（无颜色）或以下 8 个颜色键之一：%s。" % allowed_text)
+        if value != "" and value not in ARTIST_COLORS:
+            raise ApiError(400, "invalid_color", "不支持的颜色：%s；color 仅允许空字符串 \"\"（无颜色）或 %s。" % (value[:40], allowed_text))
+        fields["color"] = value
     return fields
 
 
@@ -3683,6 +3973,8 @@ class CrawlerManager:
         self.repo = repo
         self.settings = settings
         self.eagle = eagle
+        # 爬虫入库 Eagle 后写回的 image/thumb 绝对 URL 前缀；main() 启动后按实际监听端口更新。
+        self.public_base_url = "http://127.0.0.1:8788"
         self._lock = threading.RLock()
         self._state = load_crawler_state_file(cfg)
         self._last_save = 0.0
@@ -3901,12 +4193,26 @@ class CrawlerManager:
                 progress = lambda phase, done, total, message, aid=artist_id, name=artist_name: self._on_progress(aid, name, phase, done, total, message)  # noqa: E731
                 entry = None
                 try:
-                    result = module.crawl_artist(
-                        artist_id, targets, safe_mode=safe_mode,
-                        data_dir=str(self.cfg.data_dir), media_dir=str(self.cfg.media_dir),
-                        progress=progress,
-                        only_platform=only_platform,
-                    )
+                    crawl_kwargs = {
+                        "safe_mode": safe_mode,
+                        "data_dir": str(self.cfg.data_dir), "media_dir": str(self.cfg.media_dir),
+                        "progress": progress,
+                        "only_platform": only_platform,
+                    }
+                    # 兼容旧测试/自定义 crawler mock（不接受新增 Eagle 入库参数时按旧签名调用）。
+                    try:
+                        _params = inspect.signature(module.crawl_artist).parameters
+                        if "eagle_upload" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+                            crawl_kwargs.update({
+                                "eagle_upload": True,
+                                "eagle_folder_id": to_str(artist.get("eagle_folder_id")).strip(),
+                                "eagle_artist": artist,
+                                "eagle_base_url": self.public_base_url,
+                                "eagle_data_dir": str(self.cfg.data_dir),
+                            })
+                    except (TypeError, ValueError):
+                        pass
+                    result = module.crawl_artist(artist_id, targets, **crawl_kwargs)
                     if not isinstance(result, dict):
                         result = load_crawler_works_doc(self.cfg, artist_id) or {}
                     works = [work for work in (result.get("works") or []) if isinstance(work, dict)]
@@ -4949,6 +5255,13 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
             value = maximum
         return value
 
+    def _public_base_url(self):
+        """由请求 Host（优先）或实际监听端口推导本服务的绝对 http URL。"""
+        host = (self.headers.get("Host") or "").strip()
+        if host:
+            return "http://" + host
+        return "http://127.0.0.1:%d" % self.server.server_address[1]
+
     # -- 入口 ---------------------------------------------------------------
     def do_GET(self):
         self._handle("GET")
@@ -5205,7 +5518,9 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
         if len(api) == 2 and api[0] == "artists":
             artist_id = api[1]
             if is_get:
-                self._send_json(200, ctx.repo.get_view(artist_id))
+                self._send_json(200, ctx.repo.get_view(
+                    artist_id, include_eagle_works=True, base_url=self._public_base_url(),
+                ))
                 return
             if method == "PATCH":
                 body = self._read_json_body()
@@ -5252,6 +5567,46 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
             limit = self._q_int("limit", None, minimum=0, maximum=500)
             only_unread = (self._q("only_unread", "") or "").strip().lower() in ("1", "true", "yes")
             self._send_json(200, ctx.repo.feed_view(limit=limit, only_unread=only_unread))
+            return
+
+        if len(api) == 3 and api[0] == "eagle" and api[1] == "media":
+            # 直读 Eagle 素材库 images/<item_id>.info 下的原图/缩略图；不经过爬虫镜像目录。
+            if not is_get:
+                raise ApiError(405, "method_not_allowed", "该接口仅支持 GET 与 HEAD。", headers=allow("GET, HEAD"))
+            if eagle_media_api is None:
+                raise ApiError(503, "eagle_media_unavailable", "Eagle 媒体直读模块不可用（app/eagle_media.py 未加载）。")
+            item_id = api[2]
+            kind = self._q("kind", "thumb") or "thumb"
+            try:
+                media_file = eagle_media_api.resolve_media_file(item_id, kind, data_dir=ctx.cfg.data_dir)
+            except eagle_media_api.EagleMediaError as exc:
+                raise ApiError(exc.status, exc.code, exc.message)
+            self._serve_file(media_file.path, "private, max-age=300", support_range=True)
+            return
+
+        if len(api) == 4 and api[0] == "eagle" and api[1] == "folders" and api[3] == "works":
+            # Eagle 文件夹内条目 -> 统一 works 列表；image/thumb 均为可被 Qt ImageStore 直接加载的绝对 URL。
+            if not is_get:
+                raise ApiError(405, "method_not_allowed", "该接口仅支持 GET 与 HEAD。", headers=allow("GET, HEAD"))
+            if eagle_media_api is None:
+                raise ApiError(503, "eagle_media_unavailable", "Eagle 媒体直读模块不可用（app/eagle_media.py 未加载）。")
+            folder_id = api[2]
+            try:
+                works = eagle_media_api.folder_works(
+                    folder_id,
+                    data_dir=ctx.cfg.data_dir,
+                    base_url=self._public_base_url(),
+                    timeout=8.0,
+                )
+            except eagle_media_api.EagleMediaError as exc:
+                raise ApiError(exc.status, exc.code, exc.message)
+            self._send_json(200, {
+                "ok": True,
+                "source": "eagle",
+                "folder_id": folder_id,
+                "total": len(works),
+                "works": works,
+            })
             return
 
         if api == ["eagle", "status"]:
@@ -5750,6 +6105,7 @@ def main(argv=None):
         return 1
 
     actual_port = httpd.server_address[1]
+    ctx.crawler.public_base_url = "http://127.0.0.1:%d" % actual_port
     print_banner(ctx, bind_host, actual_port)
 
     def _request_shutdown(signum, frame):  # noqa: ARG001

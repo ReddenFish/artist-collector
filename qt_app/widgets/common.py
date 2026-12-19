@@ -219,6 +219,14 @@ def clear_layout(layout) -> None:
         item = layout.takeAt(0)
         w = item.widget()
         if w is not None:
+            # 先隐藏再脱离父级：控件加入可见 layout 后的首个 QEvent.Show 可能延迟投递，
+            # 若在 Show 到达前就 setParent(None)，Qt 会把待删除控件当作顶层窗口映射出来
+            # （原生标题栏显示应用名）造成小窗闪烁。hide() 会取消这一待显示状态。
+            try:
+                w.hide()
+            except RuntimeError:
+                # 底层 C++ 对象已被 Qt 销毁，按原逻辑跳过即可。
+                continue
             w.setParent(None)
             w.deleteLater()
         elif item.layout() is not None:

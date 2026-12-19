@@ -47,6 +47,13 @@ try:  # server.py 通常把 app/ 加入 sys.path 后 `import crawler`；包方�
 except ImportError:  # pragma: no cover - 取决于启动方式
     from app import crawler_auth as _crawler_auth
 
+try:  # task-55：全局访问节流与 X 资料关联链接 sidecar
+    import crawl_policy as _crawl_policy
+    import crawl_links as _crawl_links
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawl_policy as _crawl_policy
+    from app import crawl_links as _crawl_links
+
 PLATFORMS = (
     "pixiv", "twitter", "gelbooru",
     "artstation", "bilibili", "mihuashi", "weibo", "xiaohongshu",
@@ -878,6 +885,9 @@ class _HttpClient:
         last_exc: Optional[BaseException] = None
         for attempt in range(attempts):
             try:
+                # task-55：所有经 _HttpClient 的公网请求共享进程级最小间隔；
+                # loopback 不等待，避免拖慢隔离测试。
+                _crawl_policy.wait_for_slot(url)
                 response = self._session().get(
                     url,
                     headers=dict(headers) if headers else None,
@@ -995,7 +1005,8 @@ def _parallel(
     if total == 0:
         return []
     results: list[Optional[tuple[str, Any]]] = [None] * total
-    worker_count = max(1, min(int(workers), total))
+    # task-55：全站爬虫强制串行，忽略调用方传入的 workers。
+    worker_count = 1
     with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
         futures = {pool.submit(task): index for index, task in enumerate(tasks)}
         done = 0
@@ -1861,6 +1872,10 @@ def _pixiv_detail(client: _HttpClient, illust_id: str, safe_mode: bool) -> Optio
             "width": _to_int(body.get("width")),
             "height": _to_int(body.get("height")),
             "page_count": page_count,
+            "album_id": raw_id,
+            "album_index": page_index,
+            "album_count": page_count,
+            "is_album": bool(page_count > 1),
         }
         page_candidates: list[dict[str, Any]] = []
         for page_index, (image_url, original_url) in enumerate(page_specs):
@@ -1880,6 +1895,10 @@ def _pixiv_detail(client: _HttpClient, illust_id: str, safe_mode: bool) -> Optio
                 candidate["key"] = "pixiv_%s_p%d" % (raw_id, page_index)
                 candidate["work_id"] = "%s_p%d" % (raw_id, page_index)
                 candidate["media_index"] = page_index + 1
+            candidate["album_id"] = raw_id
+            candidate["album_index"] = page_index
+            candidate["album_count"] = page_count
+            candidate["is_album"] = bool(page_count > 1)
             page_candidates.append(candidate)
         primary = dict(page_candidates[0])
         if len(page_candidates) > 1:
@@ -2685,6 +2704,7 @@ def _crawl_twitter_source(
     safe_mode: bool,
     limit: int,
     reporter: _Reporter,
+    data_dir: Optional[Path] = None,
 ) -> tuple[list[dict[str, Any]], list[str], str, bool]:
     errors: list[str] = []
     notes: list[str] = []
@@ -2727,6 +2747,19 @@ def _crawl_twitter_source(
             notes.append("账号资料端点（/2 与 v1）均返回 404，未获取到作品")
             reporter.emit("twitter", 0, 0, "Twitter/X：@%s 账号不存在或不可用" % handle)
             continue
+        # task-55：资料获取成功后记录关联链接 sidecar（失败绝不影响作品抓取）。
+        if profile_user is not None:
+            try:
+                sidecar_root = Path(data_dir) if data_dir is not None else Path(media_dir).parent
+                _crawl_links.record_twitter_profile(
+                    sidecar_root,
+                    artist_id,
+                    handle,
+                    profile_user,
+                    exclude_handles=list(targets),
+                )
+            except Exception:
+                pass
         if profile_user is not None and bool(profile_user.get("protected")):
             errors.append(
                 "@%s：X/Twitter 账号受保护，无法获取公开作品，结果不完整（仅获取到账号资料预览）。"
@@ -4005,12 +4038,21 @@ def crawl_artist(
     progress: Optional[Callable[..., Any]] = None,
     max_works: Any = None,
     only_platform: Optional[str] = None,
+    eagle_upload: bool = False,
+    eagle_folder_id: str = "",
+    eagle_artist: Optional[dict[str, Any]] = None,
+    eagle_base_url: str = "http://127.0.0.1:8788",
+    eagle_data_dir: Any = None,
+    eagle_timeout: float = 60.0,
 ) -> dict[str, Any]:
     """抓取各来源并合并，下载图片、原子写盘。
 
     * only_platform=None：按全部已配置来源重新抓取（旧行为）。
     * only_platform="<platform>"：只抓该来源；其他来源已有作品原样保留，
       目标仍按本次传入的 targets 统一保存。该来源失败且无作品时不覆盖旧文件。
+    * eagle_upload=True：抓取结束后把本地临时图片加入 Eagle，把 works 的
+      image/thumb 改写为绝对 Eagle 媒体 URL 后再写盘；写盘成功后清理本地图片。
+      Eagle 入库失败时不覆盖旧 works，并删除本次新增的临时图片。默认 False 保持旧行为。
 
     参数错误（artist_id/targets 不合法、没有目标、max_works 非正整数、
     不支持的 only_platform 或所选来源没有目标）抛 ValueError；单个来源或
@@ -4042,6 +4084,14 @@ def crawl_artist(
     client = _HttpClient()
 
     works_path = data_root / "crawler" / "works" / ("%s.json" % aid)
+    previous_doc_works: list[dict[str, Any]] = []
+    try:
+        if works_path.is_file():
+            _prev_doc = json.loads(works_path.read_text(encoding="utf-8"))
+            if isinstance(_prev_doc, dict):
+                previous_doc_works = [w for w in (_prev_doc.get("works") or []) if isinstance(w, dict)]
+    except (OSError, ValueError):
+        previous_doc_works = []
     previous_by_source: dict[str, list[dict[str, Any]]] = {platform: [] for platform in PLATFORMS}
     if selected:
         # 只抓单个来源时，保留其他来源已抓到的作品，避免行内抓取覆盖整份结果。
@@ -4079,9 +4129,15 @@ def crawl_artist(
             continue
         label = _label(platform)
         try:
-            works, errors, note, partial = source_functions[platform](
-                client, configured, aid, media_root, safe, limit, reporter
-            )
+            if platform == "twitter" and source_functions[platform] is _crawl_twitter_source:
+                works, errors, note, partial = source_functions[platform](
+                    client, configured, aid, media_root, safe, limit, reporter,
+                    data_dir=data_root,
+                )
+            else:
+                works, errors, note, partial = source_functions[platform](
+                    client, configured, aid, media_root, safe, limit, reporter
+                )
         except Exception as exc:  # noqa: BLE001 - 来源异常不得拖垮整次抓取
             works, errors, note, partial = (
                 [],
@@ -4093,6 +4149,13 @@ def crawl_artist(
         source_errors[platform] = list(errors)
         source_notes[platform] = str(note or "")
         source_partial[platform] = bool(partial)
+
+    # task-55：读取 Twitter 资料关联链接 sidecar（只读本地文件，不触发其它平台抓取）。
+    linked_accounts: list[dict[str, Any]] = []
+    try:
+        linked_accounts = _crawl_links.read_linked_accounts(data_root, aid)
+    except Exception:
+        linked_accounts = []
 
     all_works: list[dict[str, Any]] = []
     if selected:
@@ -4153,6 +4216,8 @@ def crawl_artist(
             payload["errors"] = errors
         if notes:
             payload["note"] = "；".join(notes)
+        if linked_accounts:
+            payload["linked_accounts"] = linked_accounts
         return payload
 
     selected_failed = bool(selected and not source_works[selected] and source_errors[selected])
@@ -4162,6 +4227,31 @@ def crawl_artist(
             "done", 0, 0, "抓取失败：%d 条错误，未产出作品，已保留旧结果" % len(top_errors)
         )
         return build_result([], top_errors, top_notes)
+
+    if eagle_upload and final_works:
+        try:
+            try:
+                import eagle_media as _eagle_media
+            except ImportError:  # pragma: no cover - 包方式导入
+                from app import eagle_media as _eagle_media
+            folder_id = str(eagle_folder_id or (eagle_artist or {}).get("eagle_folder_id") or "").strip()
+            final_works = _eagle_media.upload_crawler_works(
+                eagle_artist or {"id": aid},
+                final_works,
+                media_root,
+                folder_id=folder_id,
+                base_url=eagle_base_url,
+                data_dir=eagle_data_dir if eagle_data_dir is not None else data_root,
+                timeout=eagle_timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - Eagle 入库失败不覆盖旧 works / 旧图片
+            try:
+                _cleanup_unreferenced_images(media_root, aid, previous_doc_works)
+            except Exception:
+                pass
+            message = "Eagle 入库失败：%s" % _brief_exc(exc)
+            reporter.emit("done", 0, 0, message)
+            return build_result([], [message], top_notes)
 
     result = build_result(final_works, top_errors, top_notes)
     try:

@@ -8,15 +8,16 @@
 """
 from __future__ import annotations
 
+import re
 import time
 from string import Template
 from typing import Any, Callable, Optional
 
-from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QColor, QFont, QKeySequence
 from PyQt5.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+    QApplication, QBoxLayout, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget, QWidgetItem,
 )
 
@@ -65,6 +66,12 @@ QPushButton#dtBackBtn {
 }
 QPushButton#dtBackBtn:hover { background: $card_hover; border-color: #3a414b; }
 QPushButton#dtBackBtn:pressed { background: $card; }
+QPushButton#dtCollapseBtn {
+    background: $surface2; color: $text; border: 1px solid $border;
+    border-radius: 8px; padding: 7px 12px; font-weight: 600; font-size: 12.5px;
+}
+QPushButton#dtCollapseBtn:hover { background: $card_hover; border-color: #3a414b; }
+QPushButton#dtCollapseBtn:pressed { background: $card; }
 QLabel#dtTopName { background: transparent; }
 QLabel#dtPlatformChip {
     background: $surface2; color: $text2; border: 1px solid $border;
@@ -121,6 +128,12 @@ QLabel#dtSubTag {
 QLabel#dtSubTagEmpty { color: $dim; font-size: 11.5px; background: transparent; }
 QLabel#dtSubTagLabel { color: $muted; font-size: 11px; background: transparent; }
 QLabel#dtCrawlStatus { color: $muted; font-size: 11.5px; background: transparent; }
+QLabel#dtCrawlProgressText { color: $text2; font-size: 11.5px; background: transparent; }
+QProgressBar#dtCrawlProgress {
+    background: $surface2; border: 1px solid $border_soft; border-radius: 4px;
+    height: 8px; text-align: center; color: transparent;
+}
+QProgressBar#dtCrawlProgress::chunk { background: $accent; border-radius: 3px; }
 QLabel#dtRunningBadge {
     background: $accent_soft; color: $accent; border: 1px solid $accent_line;
     border-radius: 9px; padding: 3px 9px; font-size: 11px; font-weight: 600;
@@ -139,6 +152,9 @@ QPushButton[dtRole="toggle"]:checked {
 }
 QPushButton[dtRole="toggle"]:checked:hover { background: #463a24; }
 QPushButton[dtRole="toggle"]:disabled { color: $dim; background: $surface; border-color: $border_soft; }
+/* 头部三开关（收藏/置顶/大师评级）：699/640 窄宽下收紧左右内边距，
+   三个按钮等宽可显示完整文案，同时把左列最小宽压低 18px，避免 640 横向溢出。 */
+QWidget#dtHeaderFlags QPushButton[dtRole="toggle"] { padding: 6px 5px; }
 
 QPushButton#dtBioToggle {
     background: transparent; border: none; color: #8cbcff; padding: 2px 0; text-align: left;
@@ -170,6 +186,15 @@ QPushButton#dtDeleteArtistBtn {
 }
 QPushButton#dtDeleteArtistBtn:hover { background: #4a2a2e; color: #ffb8b8; border-color: $red; }
 QPushButton#dtDeleteArtistBtn:disabled { background: transparent; color: $dim; border-color: $border_soft; }
+/* 头部信息带底部：重抓/移出/删除紧凑同排，699 宽左列 210 内也完整显示。 */
+QWidget#dtLeftFooter { background: transparent; border-top: 1px solid $border_soft; }
+QWidget#dtLeftFooter QPushButton {
+    padding: 4px 2px; font-size: 11.5px; font-weight: 600; min-width: 0;
+}
+QLabel#dtHeaderFieldLabel { color: $text2; font-size: 11.5px; font-weight: 600; background: transparent; }
+QPushButton#dtLinkButton[compact="true"] {
+    padding: 2px 4px; font-size: 11px; font-weight: 500;
+}
 
 QFrame#dtMiniCard { background: $card; border: 1px solid $border_soft; border-radius: 10px; }
 QFrame#dtMiniCard:hover { background: $card_hover; border-color: $accent_line; }
@@ -270,6 +295,23 @@ QPushButton#dtRetryBtn:hover { background: $card_hover; border-color: #3a414b; }
 
 /* ---- 分类与二级标签编辑（仅插画师详情的左栏） ---- */
 QLabel#dtTaxSectionHint { color: $muted; font-size: 11.5px; background: transparent; }
+QLabel#dtHintIcon {
+    color: $text2; background: $surface2; border: 1px solid $border;
+    border-radius: 9px; font-size: 11px; font-weight: 700;
+}
+QLabel#dtTaxEmptyLabel { color: $dim; font-size: 11.5px; background: transparent; }
+QPushButton#dtTaxPoolToggle {
+    background: transparent; color: #8cbcff; border: 1px solid $border; border-radius: 8px;
+    padding: 5px 10px; font-size: 11.5px; font-weight: 600; text-align: left;
+}
+QPushButton#dtTaxPoolToggle:hover { background: $surface2; border-color: $accent_line; color: $text; }
+QPushButton#dtTaxPoolToggle:checked { background: $accent_soft; border-color: $accent; color: #d7e7ff; }
+QPushButton#dtAlbumBadge {
+    background: rgba(12, 14, 18, 0.82); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 11px; padding: 2px 8px; font-size: 11px; font-weight: 600;
+}
+QPushButton#dtAlbumBadge:hover { background: rgba(20, 24, 31, 0.94); border-color: $accent_line; }
+QPushButton#dtAlbumBadge:focus { border: 1px solid $accent; }
 QLabel#dtTaxRowLabel { color: $text2; font-size: 12px; font-weight: 600; background: transparent; }
 QLabel#dtTaxScopeHint { color: $text2; font-size: 11.5px; background: transparent; }
 QLabel#dtTaxScopeHint[kind="warn"] {
@@ -347,8 +389,9 @@ def _qss() -> str:
     return _STYLE_TMPL.substitute(C)
 
 
-def _plain_label(text: str = "", object_name: str = "", wrap: bool = True, selectable: bool = False) -> QLabel:
-    lab = QLabel(str(text or ""))
+def _plain_label(text: str = "", object_name: str = "", wrap: bool = True,
+                 selectable: bool = False, parent: Optional[QWidget] = None) -> QLabel:
+    lab = QLabel(str(text or ""), parent)
     if object_name:
         lab.setObjectName(object_name)
     lab.setTextFormat(Qt.PlainText)
@@ -369,6 +412,24 @@ def _flow_add(flow: FlowLayout, widget: QWidget) -> None:
     if parent is not None and widget.parentWidget() is not parent:
         widget.setParent(parent)
     flow.addItem(QWidgetItem(widget))
+
+
+def _clear_layout_quiet(layout) -> None:
+    """清空布局时先隐藏再脱离父级，避免离屏/重建期间产生瞬时顶层窗口 Show。"""
+    if layout is None:
+        return
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            try:
+                widget.hide()
+            except Exception:
+                pass
+            widget.setParent(None)
+            widget.deleteLater()
+        elif item.layout() is not None:
+            _clear_layout_quiet(item.layout())
 
 
 def _tone(label: QLabel, tone: str) -> None:
@@ -505,6 +566,31 @@ def _fmt_likes(value: Any) -> str:
 # ---------------------------------------------------------------------------
 # 作品卡片 / 懒加载网格 / 代表作小卡
 # ---------------------------------------------------------------------------
+def _gallery_thumb_ref(work: Any) -> str:
+    """画廊缩略图实际加载的 ref。
+
+    Eagle 画廊的 ``image`` 指向原图、``thumb`` 指向缩略图；网格优先用 thumb，
+    避免为每张卡片下载原图。没有 thumb 时回退 image；爬虫本地作品保持原行为
+    （image 优先）。任何 HTTP 原图的缩略图也优先用 thumb（若后端提供）。
+    """
+    if not isinstance(work, dict):
+        return ""
+    image = str(work.get("image") or "").strip()
+    thumb = str(work.get("thumb") or "").strip()
+    src = str(work.get("source") or "").strip().lower()
+    if thumb and (src == "eagle" or image.startswith("http://") or image.startswith("https://")):
+        return thumb
+    return image or thumb
+
+
+def _work_source_label(value: Any) -> str:
+    """作品来源展示名；Eagle 图库作品统一显示为首字母大写的 "Eagle"。"""
+    raw = str(value or "").strip().lower()
+    if raw == "eagle":
+        return "Eagle"
+    return source_label(value) or ""
+
+
 class MiniWorkCard(QFrame):
     """左栏「代表作」小卡：缩略图 + 单行标题，点击查看大图。"""
 
@@ -543,7 +629,7 @@ class MiniWorkCard(QFrame):
         if self._loaded:
             return
         self._loaded = True
-        ref = str(self._work.get("image") or self._work.get("thumb") or "").strip()
+        ref = _gallery_thumb_ref(self._work)
         if ref and self._store is not None:
             self.thumb.load(self._store, ref)
 
@@ -557,9 +643,12 @@ class MiniWorkCard(QFrame):
 
 
 class WorkCard(QFrame):
-    """中栏作品卡片：固定列宽、图片区域约 4:3、标题单行省略、来源/日期/点赞元信息。"""
+    """中栏作品卡片：图片宽度按真实宽高比由 WorkGrid 计算，标题/来源在下，支持相册徽标。"""
 
     PAD = 7
+    TITLE_H = 21
+    FOOTER_H = 18
+    CHROME = 7 + 8 + 6 + 21 + 3 + 18 + 8  # 上/下留白、间距、标题、页脚
 
     def __init__(self, store, work: dict, index: int, on_open: Callable[[int], None], parent=None):
         super().__init__(parent)
@@ -571,8 +660,12 @@ class WorkCard(QFrame):
         self._thumb_ready = False
         self._w = 0
         self._ih = 100
-        self._image_ref = str(self._work.get("image") or self._work.get("thumb") or "").strip()
+        self._image_ref = _gallery_thumb_ref(self._work)
+        aw, ah = _to_int(self._work.get("width")), _to_int(self._work.get("height"))
+        ratio = (aw / ah) if (aw > 0 and ah > 0) else (4.0 / 3.0)
+        self._aspect = max(0.42, min(2.8, ratio))
         self.setObjectName("dtWorkCard")
+        self.setProperty("workIndex", self._index)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -587,49 +680,101 @@ class WorkCard(QFrame):
         lay.addSpacing(6)
         self.title_label = ElidedLabel(title, parent=self, color=C["text"])
         self.title_label.setFont(app_font(9.5, QFont.Medium))
-        self.title_label.setFixedHeight(21)
+        self.title_label.setFixedHeight(self.TITLE_H)
         lay.addWidget(self.title_label)
         lay.addSpacing(3)
         footer = QWidget(self)
         footer.setObjectName("dtLeftBlock")
+        footer.setFixedHeight(self.FOOTER_H)
         fl = QHBoxLayout(footer)
         fl.setContentsMargins(0, 0, 0, 0)
         fl.setSpacing(4)
-        src = source_label(self._work.get("source")) or "作品"
+        src = _work_source_label(self._work.get("source")) or "作品"
         date = short_date(self._work.get("date") or self._work.get("created_at"))
         meta = src + (" · " + date if date else "")
-        self.meta_label = _plain_label(meta, "dtWorkMeta", wrap=False)
+        self.meta_label = _plain_label(meta, "dtWorkMeta", wrap=False, parent=footer)
         self.meta_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         fl.addWidget(self.meta_label, 1)
         likes = self._work.get("likes")
         if likes is None:
             likes = self._work.get("bookmarks")
         like_txt = _fmt_likes(likes)
-        self.like_label = _plain_label(like_txt, "dtWorkMeta", wrap=False)
-        self.like_label.setVisible(bool(like_txt))
+        self.like_label = _plain_label(like_txt, "dtWorkMeta", wrap=False, parent=footer)
         self.like_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         fl.addWidget(self.like_label, 0, Qt.AlignRight)
+        # 必须先在父布局中就位再显示：无父 QLabel 先 setVisible(True) 会短暂 Show
+        # 成一个无标题顶层小窗（用户看到的闪烁极小窗）。
+        self.like_label.setVisible(bool(like_txt))
         lay.addWidget(footer)
         self.setAccessibleName("作品：" + title)
-        self.set_card_width(200)
+        self._album_key = ""
+        self.album_count = 0
+        self.album_expanded = False
+        self.album_badge = QPushButton(self.thumb)
+        self.album_badge.setObjectName("dtAlbumBadge")
+        self.album_badge.setCursor(Qt.PointingHandCursor)
+        self.album_badge.setFocusPolicy(Qt.StrongFocus)
+        self.album_badge.setProperty("albumAction", "expand")
+        self.album_badge.hide()
+        self.set_card_size(200, 152)
 
-    def set_card_width(self, width: int) -> None:
-        w = max(120, int(width))
-        inner = max(60, w - 2 * self.PAD)
-        ih = max(54, int(round(inner * 0.76)))
+    def set_album_info(self, count: int = 0, expanded: bool = False, is_first: bool = False) -> None:
+        """只在相册首卡显示徽标；非首卡或单页隐藏。"""
+        self.album_count = max(0, _to_int(count))
+        self.album_expanded = bool(expanded)
+        show = bool(is_first and self.album_count > 1)
+        if show:
+            arrow = "▾" if expanded else "▸"
+            self.album_badge.setText("相册 · %d  %s" % (self.album_count, arrow))
+            self.album_badge.setProperty("albumAction", "collapse" if expanded else "expand")
+            self.album_badge.setToolTip("收起本相册" if expanded else "展开本相册（%d 张）" % self.album_count)
+            self.album_badge.setAccessibleName(("收起" if expanded else "展开") + "本相册，共 %d 张" % self.album_count)
+            self.album_badge.adjustSize()
+            self.album_badge.setFixedHeight(24)
+            try:
+                self.album_badge.style().unpolish(self.album_badge)
+                self.album_badge.style().polish(self.album_badge)
+            except Exception:
+                pass
+            self._position_badge()
+        self.album_badge.setVisible(show)
+        if show:
+            self.album_badge.raise_()
+
+    def _position_badge(self) -> None:
+        if not hasattr(self, "album_badge") or not self._thumb_ready:
+            return
+        inner = max(40, self._w - 2 * self.PAD)
+        try:
+            bw = int(self.album_badge.width() or self.album_badge.sizeHint().width())
+            self.album_badge.move(max(4, inner - bw - 6), 6)
+        except Exception:
+            pass
+
+    def set_card_size(self, width: int, image_h: int) -> None:
+        w = max(96, int(round(width)))
+        ih = max(60, int(round(image_h)))
         if self._thumb_ready and w == self._w and ih == self._ih:
             return
         self._w = w
         self._ih = ih
+        inner = max(40, w - 2 * self.PAD)
         if not self._thumb_ready:
             self._thumb_ready = True
-            rw = 360
-            rh = max(1, int(round(rw * 0.76)))
+            rw = max(64, min(900, int(round(inner * 2))))
+            rh = max(64, min(1200, int(round(ih * 2))))
             self.thumb.set_placeholder(self._store, inner, ih, "image", res_w=rw, res_h=rh)
         else:
             self.thumb.resize_display(inner, ih)
-        self.setFixedWidth(w)
+        self.setFixedSize(w, ih + self.CHROME)
+        self._position_badge()
         self.updateGeometry()
+
+    def set_card_width(self, width: int) -> None:
+        """兼容旧调用：按 4:3 展示高度计算，仅设置卡片宽度。"""
+        w = max(96, int(width))
+        inner = max(40, w - 2 * self.PAD)
+        self.set_card_size(w, max(60, int(round(inner * 0.75))))
 
     def load_image(self) -> None:
         if self._loaded:
@@ -648,11 +793,20 @@ class WorkCard(QFrame):
 
 
 class WorkGrid(QWidget):
-    """FlowLayout 包装的作品网格；按宽度算列宽，并只加载视口附近的图片。"""
+    """Eagle 式等高瀑布流（justified rows）：每行同高，图片按真实宽高比分配宽度。
+
+    - 相册按 ``(source, album_id)`` 折叠：默认只显示首卡 + 「相册 · N」徽标；
+      徽标是独立按钮，只切换本相册组内成员可见性，不改写 ``_works`` 原始顺序。
+    - ``_cards`` 始终是当前可见的卡片（原 raw index 保存在卡片上），缩放只重排
+      不重建卡片/缩略图；``append_works`` 只追加新卡。
+    """
 
     GAP = 12
-    MIN_W = 176
-    MAX_COLS = 5
+    TARGET_H = 220
+    MIN_H = 72
+    MAX_H = 360
+    PAD = WorkCard.PAD
+    CHROME = WorkCard.CHROME
 
     def __init__(self, store, works: list[dict], on_open: Callable[[int], None],
                  visible_band: Callable[[], tuple], parent=None):
@@ -660,14 +814,105 @@ class WorkGrid(QWidget):
         self._store = store
         self._on_open = on_open
         self._visible_band = visible_band
+        self._works: list[dict] = [w if isinstance(w, dict) else {} for w in (works or [])]
+        self._all_cards: list[WorkCard] = []
+        self._cards: list[WorkCard] = []
+        self._expanded_albums: set[str] = set()
+        self._content_h = self.TARGET_H + self.CHROME
+        self._loading_all = False
         self.setObjectName("dtWorkGrid")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self._flow = FlowLayout(self, margin=0, hspacing=self.GAP, vspacing=self.GAP)
-        self._cards: list[WorkCard] = []
-        for i, w in enumerate(works):
-            card = WorkCard(store, w if isinstance(w, dict) else {}, i, on_open, self)
-            self._cards.append(card)
-            self._flow.addItem(QWidgetItem(card))
+        for i, w in enumerate(self._works):
+            self._all_cards.append(self._make_card(i, w))
+        self._refresh_visibility()
+
+    @staticmethod
+    def _album_key(work: dict) -> str:
+        if not isinstance(work, dict):
+            return ""
+        aid = str(work.get("album_id") or "").strip()
+        if not aid:
+            return ""
+        cnt = _to_int(work.get("album_count"))
+        if not (bool(work.get("is_album")) or cnt > 1):
+            return ""
+        return str(work.get("source") or "").strip() + "::" + aid
+
+    def _group_map(self) -> dict:
+        groups: dict[str, dict] = {}
+        for i, work in enumerate(self._works):
+            gk = self._album_key(work)
+            if not gk:
+                continue
+            g = groups.get(gk)
+            if g is None:
+                g = groups[gk] = {"first": i, "indices": [], "declared": 0}
+            g["indices"].append(i)
+            g["declared"] = max(g["declared"], _to_int(work.get("album_count")),
+                                _to_int(work.get("album_index")) + 1)
+        for gk, g in groups.items():
+            g["count"] = max(len(g["indices"]), g["declared"])
+        return groups
+
+    def _make_card(self, i: int, work: dict) -> WorkCard:
+        card = WorkCard(self._store, work, i, self._on_open, self)
+        gk = self._album_key(work)
+        card._album_key = gk
+        if gk:
+            card.album_badge.clicked.connect(lambda _c=False, k=gk: self._toggle_album(k))
+        return card
+
+    def _refresh_visibility(self) -> None:
+        """按相册折叠状态显示/隐藏卡片；不重建任何卡片对象。"""
+        groups = self._group_map()
+        visible: list[WorkCard] = []
+        for i, card in enumerate(self._all_cards):
+            gk = self._album_key(self._works[i]) if i < len(self._works) else ""
+            if not gk:
+                card.set_album_info(0, False, False)
+                card.setVisible(True)
+                visible.append(card)
+                continue
+            g = groups.get(gk) or {"first": i, "indices": [i], "count": 1}
+            is_first = (i == g["first"])
+            expanded = gk in self._expanded_albums
+            if is_first:
+                card.set_album_info(g["count"], expanded, True)
+            else:
+                card.set_album_info(0, False, False)
+            shown = bool(is_first or expanded)
+            card.setVisible(shown)
+            if shown:
+                visible.append(card)
+        self._cards = visible
+
+    def _toggle_album(self, gk: str) -> None:
+        if not gk:
+            return
+        if gk in self._expanded_albums:
+            self._expanded_albums.discard(gk)
+        else:
+            self._expanded_albums.add(gk)
+        self._refresh_visibility()
+        self._relayout()
+        self.updateGeometry()
+        QTimer.singleShot(0, self.load_visible)
+
+    def append_works(self, works: list[dict]) -> None:
+        """只追加新作品卡片；保留已有卡片对象、展开状态和缩略图。"""
+        added = False
+        for w in works:
+            i = len(self._works)
+            data = w if isinstance(w, dict) else {}
+            self._works.append(data)
+            card = self._make_card(i, data)
+            self._all_cards.append(card)
+            added = True
+        if added:
+            self._refresh_visibility()
+            self._relayout()
+            self.updateGeometry()
+            QTimer.singleShot(0, self.load_visible)
         self._loading_all = False
 
     def hasHeightForWidth(self) -> bool:
@@ -675,28 +920,79 @@ class WorkGrid(QWidget):
 
     def sizeHint(self) -> QSize:
         w = self.width() if self.width() > 10 else 600
-        return QSize(w, max(1, self._flow.heightForWidth(w)))
+        return QSize(w, max(1, self.heightForWidth(w)))
 
     def minimumSizeHint(self) -> QSize:
         return QSize(10, 10)
 
-    def _cols_for(self, width: int) -> int:
-        return max(1, min(self.MAX_COLS, (width + self.GAP) // (self.MIN_W + self.GAP)))
+    def heightForWidth(self, width: int) -> int:
+        try:
+            _placements, total = self._compute_placements(int(width))
+            return max(1, int(total))
+        except Exception:
+            return max(1, self.TARGET_H + self.CHROME)
+
+    def _compute_placements(self, width: int):
+        """返回 [(card, x, y, w, image_h)], total_height。"""
+        cards = list(self._cards)
+        if not cards:
+            return [], 0
+        avail = max(120, int(width) - 1)
+        gap, pad, target = self.GAP, self.PAD, self.TARGET_H
+        rows: list[tuple[list[tuple[WorkCard, float]], float, bool]] = []
+        i, n = 0, len(cards)
+        prev_h = float(target)
+        while i < n:
+            row: list[tuple[WorkCard, float]] = []
+            sum_r = 0.0
+            natural = 0.0
+            while i < n:
+                c = cards[i]
+                r = max(0.42, min(2.8, float(getattr(c, "_aspect", 4.0 / 3.0))))
+                row.append((c, r))
+                sum_r += r
+                i += 1
+                natural = sum_r * target + gap * (len(row) - 1) + 2 * pad * len(row)
+                if natural >= avail or len(row) >= 12:
+                    break
+            last_unfilled = (i >= n and natural < avail)
+            if last_unfilled:
+                h = prev_h if rows else float(target)
+                max_h = (avail - gap * (len(row) - 1) - 2 * pad * len(row)) / max(0.01, sum_r)
+                h = min(h, max_h)
+            else:
+                h = (avail - gap * (len(row) - 1) - 2 * pad * len(row)) / max(0.01, sum_r)
+                h = max(self.MIN_H, min(self.MAX_H, h))
+            h = max(60.0, float(h))
+            rows.append((row, h, not last_unfilled))
+            prev_h = h
+        placements: list[tuple[WorkCard, int, int, int, int]] = []
+        y = 0
+        for row, h, stretched in rows:
+            ih = max(60, int(round(h)))
+            x = 0
+            for j, (card, r) in enumerate(row):
+                if stretched and j == len(row) - 1:
+                    w = max(64, avail - x)
+                else:
+                    w = max(64, int(round(r * ih)) + 2 * pad)
+                placements.append((card, x, y, w, ih))
+                x += w + gap
+            y += ih + self.CHROME + gap
+        total = max(0, y - gap)
+        return placements, total
 
     def _relayout(self) -> None:
         width = self.width()
         if width <= 10 or not self._cards:
             return
-        # FlowLayout 以 QRect.right()（width-1）判断换行，按精确宽度算列宽会在
-        # 刚好占满一行时因 1px 误差提前换行；这里预留 1px。
-        avail = max(1, width - 1)
-        cols = self._cols_for(avail)
-        cw = max(120, (avail - self.GAP * (cols - 1)) // cols)
-        for card in self._cards:
-            card.set_card_width(cw)
-        self._flow.invalidate()
-        self._flow.setGeometry(self.rect())
+        placements, total = self._compute_placements(width)
+        for card, x, y, w, ih in placements:
+            card.set_card_size(w, ih)
+            card.move(int(x), int(y))
+        self._content_h = int(total)
         self.updateGeometry()
+        self.update()
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
@@ -736,12 +1032,43 @@ class WorkGrid(QWidget):
 # ---------------------------------------------------------------------------
 # 画师详情弹窗
 # ---------------------------------------------------------------------------
+class _LeftColumnRouter:
+    """把 ``_render_left`` 的 addWidget/addLayout/addStretch 调用分发到横向头部三列。"""
+
+    def __init__(self, owner):
+        self._owner = owner
+
+    def _target(self):
+        cols = getattr(self._owner, "_left_cols", None) or {}
+        key = getattr(self._owner, "_left_cur_col", "a")
+        lay = cols.get(key)
+        if lay is None:
+            lay = cols.get("a") or cols.get("b") or cols.get("c")
+        return lay
+
+    def addWidget(self, widget, *args, **kwargs):
+        lay = self._target()
+        if lay is not None:
+            lay.addWidget(widget, *args, **kwargs)
+
+    def addLayout(self, layout, *args, **kwargs):
+        lay = self._target()
+        if lay is not None:
+            lay.addLayout(layout, *args, **kwargs)
+
+    def addStretch(self, stretch: int = 0):
+        lay = self._target()
+        if lay is not None:
+            lay.addStretch(stretch)
+
+
 class ArtistDetailDialog(QDialog):
     changed = pyqtSignal()
 
-    MIN_W = 960
+    MIN_W = 620
     MIN_H = 640
     POLL_MS = 2500
+    NARROW_BELOW = 960
     COMPACT_BELOW = 1180
 
     def __init__(self, api_or_shell, artist_id: str = "", artist: Optional[dict] = None,
@@ -786,6 +1113,8 @@ class ArtistDetailDialog(QDialog):
         self._detail_error = ""
         self._detail_seq = 0
         self._works: list[dict] = []
+        # 当前中栏作品来源：eagle（eagle_works 非空时优先）或 crawler。
+        self._gallery_source = "crawler"
         self.detail: dict = {}
         self._bio_expanded = False
         self._bio_label = None
@@ -816,6 +1145,13 @@ class ArtistDetailDialog(QDialog):
         self._platform_busy: set[str] = set()
         self._crawler_notice: Optional[tuple[str, str]] = None
         self._poll_inflight = False
+        # 抓取进度（GET /api/crawler/status）与 Eagle 同步跟随状态。
+        self._crawl_status: dict = {}
+        self._crawl_status_error = ""
+        self._eagle_follow = False
+        self._eagle_grace = False
+        # 增量轮询：记录当前作品网格每个卡片对应的作品身份键，未变化时不重建网格/缩略图。
+        self._rendered_work_keys: list[tuple] = []
         self._target_rows: dict[str, dict] = {}
         self._target_errors: dict[str, str] = {}
         self._extra_targets: dict[str, list[str]] = {}
@@ -840,6 +1176,7 @@ class ArtistDetailDialog(QDialog):
         self._tax_draft_main = self._tax_saved_main
         self._tax_draft_subs = list(self._tax_saved_subs)
         self.tax_main_combo = None
+        self._header_tax_combo = None
         self.tax_chips_host = None
         self.tax_custom_edit = None
         self.tax_save_btn = None
@@ -848,9 +1185,41 @@ class ArtistDetailDialog(QDialog):
         self.tax_selected_label = None
         self.tax_scope_hint = None
         self.tax_reload_btn = None
+        self.tax_pool_btn = None
+        self.tax_empty_label = None
+        self._tax_pool_open = False
+        self._tax_chips_scroll = None
+        self._tax_custom_row = None
+        self._tax_group_widget = None
+        self._mid_reps_grid = None
 
         self._left_built = False
         self._compact_layout = None
+        self._body_arrangement = ""
+        self._applying_responsive = False
+        # 2026-12-19 m19245：画师信息横向置于顶部（左/中/右三列），作品全宽居中，
+        # 爬虫与 Eagle 管理在底部且可折叠。
+        self._header_mode = True
+        self._header_wrap = None
+        self._left_cols = None
+        self._left_cur_col = "a"
+        self._right_collapsed = False
+        self._right_user_toggled = False
+        self._right_pref_collapsed = None
+        self._right_auto_running = False
+        self._right_auto_expanded = False
+        self._crawler_collapse_btn = None
+        # 全局记忆底部爬虫面板折叠状态（无历史值时按窗口高度自动决定）。
+        try:
+            _stored = QSettings("ArtistCollector", "QtApp").value("artistDialog/crawlerCollapsed", None)
+            if _stored is not None:
+                if isinstance(_stored, str):
+                    _stored = _stored.strip().lower() in ("1", "true", "yes", "on")
+                self._right_collapsed = bool(_stored)
+                self._right_user_toggled = True
+                self._right_pref_collapsed = bool(_stored)
+        except Exception:
+            pass
 
         self._build_ui()
         self._apply_responsive_widths()
@@ -963,9 +1332,13 @@ class ArtistDetailDialog(QDialog):
 
         body = QWidget(self)
         body.setObjectName("dtBody")
-        bl = QHBoxLayout(body)
-        bl.setContentsMargins(18, 16, 18, 18)
-        bl.setSpacing(14)
+        self.body = body
+        # 三个横向栏框从上到下垂直排列（头部信息带 / 作品区 / 可折叠爬虫区）。
+        # 使用 QVBoxLayout 而非 QGridLayout：头部高度以固定高度参与布局，杜绝
+        # 头部内容溢出后与作品区重叠（1440/960/699 均不再出现覆盖或错位）。
+        self.body_layout = QVBoxLayout(body)
+        self.body_layout.setContentsMargins(18, 16, 18, 18)
+        self.body_layout.setSpacing(14)
 
         # ---- 左栏 ----
         self.left_frame = QFrame(body)
@@ -982,38 +1355,41 @@ class ArtistDetailDialog(QDialog):
         self.left_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.left_content = QWidget()
         self.left_content.setObjectName("dtScrollContent")
-        self.left_body = QVBoxLayout(self.left_content)
-        self.left_body.setContentsMargins(14, 14, 8, 16)
-        self.left_body.setSpacing(12)
+        self.left_root = QVBoxLayout(self.left_content)
+        self.left_root.setContentsMargins(14, 14, 8, 16)
+        self.left_root.setSpacing(12)
+        self.left_body = self.left_root
         self.left_scroll.setWidget(self.left_content)
         self.left_scroll.viewport().setStyleSheet("background: transparent;")
         self.left_layout.addWidget(self.left_scroll, 1)
 
         self.left_footer = QWidget(self.left_frame)
         self.left_footer.setObjectName("dtLeftFooter")
-        lf = QVBoxLayout(self.left_footer)
-        lf.setContentsMargins(14, 10, 10, 12)
-        lf.setSpacing(8)
+        lf = QHBoxLayout(self.left_footer)
+        lf.setContentsMargins(8, 6, 8, 8)
+        lf.setSpacing(4)
         self.refresh_btn = make_button("重抓信息", "", "dtRefreshInfoBtn",
                                        "从关注列表重新抓取该画师的最新资料并刷新此页")
         self.refresh_btn.setAccessibleName("重新抓取画师信息")
+        self.refresh_btn.setMinimumHeight(30)
+        self.refresh_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.refresh_btn.clicked.connect(self._refresh_artist_info)
-        lf.addWidget(self.refresh_btn)
-        frow = QHBoxLayout()
-        frow.setSpacing(8)
+        lf.addWidget(self.refresh_btn, 1)
         self.remove_btn = make_button("移出爬虫", "", "dtRemoveCrawlerBtn",
                                       "清空爬虫目标、删除已抓取作品并移出 Eagle（保留画师档案）")
         self.remove_btn.setAccessibleName("移出爬虫列表")
+        self.remove_btn.setMinimumHeight(30)
+        self.remove_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.remove_btn.clicked.connect(self._remove_from_crawler)
-        frow.addWidget(self.remove_btn, 1)
+        lf.addWidget(self.remove_btn, 1)
         self.delete_btn = make_button("删除画师", "", "dtDeleteArtistBtn",
                                       "永久删除画师档案、作品与相关图片（不可恢复）")
         self.delete_btn.setAccessibleName("删除画师档案")
+        self.delete_btn.setMinimumHeight(30)
+        self.delete_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.delete_btn.clicked.connect(self._delete_artist)
-        frow.addWidget(self.delete_btn, 1)
-        lf.addLayout(frow)
+        lf.addWidget(self.delete_btn, 1)
         self.left_layout.addWidget(self.left_footer)
-        bl.addWidget(self.left_frame)
 
         # ---- 中栏 ----
         self.mid_frame = QFrame(body)
@@ -1038,7 +1414,6 @@ class ArtistDetailDialog(QDialog):
         self.mid_scroll.viewport().setStyleSheet("background: transparent;")
         self.mid_scroll.verticalScrollBar().valueChanged.connect(self._on_mid_scrolled)
         self.mid_outer.addWidget(self.mid_scroll, 1)
-        bl.addWidget(self.mid_frame, 1)
 
         # ---- 右栏 ----
         self.right_frame = QFrame(body)
@@ -1063,7 +1438,6 @@ class ArtistDetailDialog(QDialog):
         self.right_scroll.viewport().setStyleSheet("background: transparent;")
         self._build_right_content()
         self.right_outer.addWidget(self.right_scroll, 1)
-        bl.addWidget(self.right_frame)
 
         root.addWidget(body, 1)
 
@@ -1079,7 +1453,8 @@ class ArtistDetailDialog(QDialog):
         self.back_btn.setCursor(Qt.PointingHandCursor)
         self.back_btn.setToolTip("关闭详情并返回画师列表（Esc）")
         self.back_btn.setAccessibleName("返回画师列表并关闭详情")
-        self.back_btn.clicked.connect(self.reject)
+        # 分栏模式下返回与「收起」同效（通知 shell 收起详情栏）；独立弹窗仍走 reject。
+        self.back_btn.clicked.connect(self._collapse_or_return)
         tl.addWidget(self.back_btn)
         self.top_name = ElidedLabel("", parent=top, color=C["text"])
         self.top_name.setFont(app_font(11.5, QFont.DemiBold))
@@ -1092,7 +1467,29 @@ class ArtistDetailDialog(QDialog):
         self.top_id = _plain_label("", "dtIdLabel", wrap=False)
         self.top_id.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         tl.addWidget(self.top_id, 0, Qt.AlignVCenter)
+        self.collapse_btn = QPushButton("收起 ›")
+        self.collapse_btn.setObjectName("dtCollapseBtn")
+        self.collapse_btn.setCursor(Qt.PointingHandCursor)
+        self.collapse_btn.setToolTip("收起画师详情面板")
+        self.collapse_btn.setAccessibleName("收起画师详情")
+        self.collapse_btn.clicked.connect(self._collapse_or_return)
+        tl.addWidget(self.collapse_btn, 0, Qt.AlignVCenter)
         return top
+
+    def _collapse_or_return(self) -> None:
+        """收起详情：优先交给分栏宿主；无宿主收起接口时按原逻辑关闭弹窗。"""
+        if self._closed:
+            return
+        collapse = getattr(self.shell, "collapse_artist_panel", None) if self.shell is not None else None
+        if callable(collapse):
+            try:
+                collapse()
+                return
+            except Exception as exc:
+                self._notify("收起画师详情失败：" + _error_text(exc), "error")
+                self.reject()
+                return
+        self.reject()
 
     def _build_mid_head(self) -> QWidget:
         head = QWidget(self.mid_frame)
@@ -1105,6 +1502,7 @@ class ArtistDetailDialog(QDialog):
         title = QLabel("完整作品")
         title.setObjectName("dtMidTitle")
         title.setTextFormat(Qt.PlainText)
+        self.mid_title = title
         row.addWidget(title)
         self.mid_count = QLabel("0 件")
         self.mid_count.setObjectName("dtMidCount")
@@ -1140,9 +1538,17 @@ class ArtistDetailDialog(QDialog):
         self.crawler_running_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.crawler_running_badge.setVisible(False)
         row.addWidget(self.crawler_running_badge, 0, Qt.AlignVCenter)
+        self.crawler_collapse_btn = QPushButton("收起")
+        self.crawler_collapse_btn.setObjectName("dtCrawlerCollapseBtn")
+        self.crawler_collapse_btn.setCursor(Qt.PointingHandCursor)
+        self.crawler_collapse_btn.setToolTip("折叠或展开爬虫与 Eagle 管理")
+        self.crawler_collapse_btn.setAccessibleName("折叠或展开爬虫与图片管理")
+        self.crawler_collapse_btn.clicked.connect(self._toggle_right_panel)
+        row.addWidget(self.crawler_collapse_btn, 0, Qt.AlignVCenter)
         hv.addLayout(row)
         sub = QLabel("配置抓取来源与 Eagle 归档；保存目标后将立即在后台开始抓取。")
         sub.setObjectName("dtRightSub")
+        self.right_sub = sub
         sub.setTextFormat(Qt.PlainText)
         sub.setWordWrap(True)
         sub.setMinimumWidth(0)
@@ -1226,6 +1632,18 @@ class ArtistDetailDialog(QDialog):
         self.crawl_status = _plain_label("", "dtCrawlStatus", wrap=True)
         _tone(self.crawl_status, "muted")
         self.right_layout.addWidget(self.crawl_status)
+        self.crawl_progress = QProgressBar(self.right_content)
+        self.crawl_progress.setObjectName("dtCrawlProgress")
+        self.crawl_progress.setTextVisible(False)
+        self.crawl_progress.setFixedHeight(8)
+        self.crawl_progress.setAccessibleName("抓取进度")
+        self.crawl_progress.setToolTip("后台抓取与 Eagle 同步进度")
+        self.crawl_progress.setVisible(False)
+        self.right_layout.addWidget(self.crawl_progress)
+        self.crawl_progress_text = _plain_label("", "dtCrawlProgressText", wrap=True)
+        _tone(self.crawl_progress_text, "muted")
+        self.crawl_progress_text.setVisible(False)
+        self.right_layout.addWidget(self.crawl_progress_text)
         self.start_crawl_btn = QPushButton("保存并开始抓取")
         self.start_crawl_btn.setObjectName("dtStartCrawlBtn")
         self.start_crawl_btn.setCursor(Qt.PointingHandCursor)
@@ -1292,30 +1710,368 @@ class ArtistDetailDialog(QDialog):
 
         self.right_layout.addStretch(1)
 
+    def _left_col_width(self, width: Optional[int] = None) -> int:
+        """左栏应使用的固定宽度（与 _apply_responsive_widths 的断点保持一致）。"""
+        w = int(self.width() if width is None else width)
+        if w < self.NARROW_BELOW:
+            if w < 700:
+                return 256
+            if w < 860:
+                return 272
+            return 300
+        if w >= 1320:
+            return 380
+        if w < self.COMPACT_BELOW:
+            return 276
+        return 320
+
+    def _arrange_body(self, arrangement: str) -> None:
+        """按「头部信息带 / 作品区 / 可折叠爬虫区」垂直重排三个栏框。"""
+        lay = self.body_layout
+        for widget in (self.left_frame, self.mid_frame, self.right_frame):
+            lay.removeWidget(widget)
+        lay.addWidget(self.left_frame, 0)
+        lay.addWidget(self.mid_frame, 1)
+        lay.addWidget(self.right_frame, 0)
+        self._body_arrangement = "header_top"
+
     def _apply_responsive_widths(self) -> None:
-        if not hasattr(self, "left_frame"):
+        if not hasattr(self, "left_frame") or not hasattr(self, "body_layout"):
             return
         width = self.width()
-        if width >= 1320:
-            tier, lw, rw = "wide", 380, 420
+        narrow = width < self.NARROW_BELOW
+        if narrow:
+            tier = "narrow_sm" if width < 700 else ("narrow_md" if width < 860 else "narrow_lg")
+        elif width >= 1320:
+            tier = "wide"
         elif width >= self.COMPACT_BELOW:
-            tier, lw, rw = "medium", 320, 360
+            tier = "medium"
         else:
-            tier, lw, rw = "compact", 276, 326
+            tier = "compact"
+        self._applying_responsive = True
         try:
-            if self.left_frame.width() != lw:
-                self.left_frame.setFixedWidth(lw)
-            if self.right_frame.width() != rw:
-                self.right_frame.setFixedWidth(rw)
+            if narrow:
+                self.body_layout.setContentsMargins(10, 10, 10, 12)
+                self.body_layout.setSpacing(8)
+            else:
+                self.body_layout.setContentsMargins(18, 14, 18, 16)
+                self.body_layout.setSpacing(12)
+            arrangement = "header_top"
+            if arrangement != self._body_arrangement:
+                self._arrange_body(arrangement)
+            try:
+                # 顶部横向信息栏：宽度跟随整行，高度由内容决定（限制上限，超出时内部滚动）。
+                self.left_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                self.left_frame.setMinimumWidth(0)
+                self.left_frame.setMaximumWidth(16777215)
+                # 作品区与底部爬虫区横跨整行。
+                self.mid_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+                self.mid_frame.setMinimumWidth(0)
+                self.mid_frame.setMaximumWidth(16777215)
+                self.right_frame.setMinimumWidth(0)
+                self.right_frame.setMaximumWidth(16777215)
+                if not self._right_user_toggled and not self._crawler_running:
+                    want_collapsed = int(self.height()) < 1000
+                    if want_collapsed != self._right_collapsed:
+                        self._right_collapsed = want_collapsed
+                self._apply_right_collapse()
+            except Exception:
+                pass
+            changed = tier != self._compact_layout
+            self._compact_layout = tier
+            if changed and self._left_built and not self._closed:
+                self._render_left()
+            QTimer.singleShot(0, self._sync_header_band_height)
+        finally:
+            self._applying_responsive = False
+
+    def _toggle_right_panel(self) -> None:
+        """底部「爬虫与图片管理」折叠/展开，并全局记忆用户选择。"""
+        self._right_collapsed = not bool(getattr(self, "_right_collapsed", False))
+        self._right_user_toggled = True
+        self._right_auto_expanded = False
+        self._right_pref_collapsed = bool(self._right_collapsed)
+        try:
+            settings = QSettings("ArtistCollector", "QtApp")
+            settings.setValue("artistDialog/crawlerCollapsed", bool(self._right_collapsed))
+            settings.sync()
         except Exception:
             pass
-        changed = tier != self._compact_layout
-        self._compact_layout = tier
-        if changed and self._left_built and not self._closed:
-            self._render_left()
+        self._apply_right_collapse()
+        QTimer.singleShot(0, self._sync_header_band_height)
+
+    def _apply_right_collapse(self) -> None:
+        if not hasattr(self, "right_scroll") or not hasattr(self, "right_frame"):
+            return
+        collapsed = bool(getattr(self, "_right_collapsed", False))
+        try:
+            self.right_scroll.setVisible(not collapsed)
+            if hasattr(self, "right_sub"):
+                self.right_sub.setVisible(not collapsed)
+            btn = getattr(self, "crawler_collapse_btn", None)
+            if btn is not None:
+                btn.setText("展开" if collapsed else "收起")
+                btn.setToolTip("展开爬虫与 Eagle 管理" if collapsed else "折叠爬虫与 Eagle 管理")
+                btn.setAccessibleName("展开爬虫与图片管理" if collapsed else "折叠爬虫与图片管理")
+            self.right_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed if collapsed else QSizePolicy.Expanding)
+            self.right_frame.setMinimumHeight(0)
+            if collapsed:
+                self.right_frame.setMaximumHeight(84)
+            else:
+                self.right_frame.setMaximumHeight(390)
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_header_mode", False) and not getattr(self, "_closed", False):
+                QTimer.singleShot(0, self._sync_header_band_height)
+        except Exception:
+            pass
+
+    def _sync_right_auto_expand(self) -> None:
+        """抓取进行中自动展开底部爬虫面板；用户手动收起后尊重手动选择。"""
+        running = bool(getattr(self, "_crawler_running", False))
+        if running and not getattr(self, "_right_auto_running", False):
+            self._right_auto_running = True
+            self._right_auto_expanded = True
+            self._right_user_toggled = False
+            self._right_collapsed = False
+            self._apply_right_collapse()
+        elif not running and getattr(self, "_right_auto_running", False):
+            self._right_auto_running = False
+            if getattr(self, "_right_auto_expanded", False):
+                pref = getattr(self, "_right_pref_collapsed", None)
+                if pref is not None:
+                    self._right_collapsed = bool(pref)
+                    self._right_user_toggled = True
+                else:
+                    self._right_collapsed = int(self.height()) < 1000
+                    self._right_user_toggled = False
+                self._apply_right_collapse()
+            self._right_auto_expanded = False
+
+    def _header_band_mode(self) -> str:
+        """信息带排布：<620 纵向堆叠；620–899 左 A + 右侧 B/C 上下两列；≥900 三列。"""
+        width = int(self.width() or 0)
+        if width < 620:
+            return "stack"
+        if width < 900:
+            return "two"
+        return "three"
+
+    def _arrange_header_band(self, mode: str) -> None:
+        """把 A（身份/标签/操作）、B（文件夹+分类）、C（简介+链接）动态排布。"""
+        wrap = getattr(self, "_header_wrap", None)
+        cols = getattr(self, "_header_col_widgets", {}) or {}
+        if wrap is None or not cols or wrap.layout() is None:
+            return
+        a, b, c = cols.get("a"), cols.get("b"), cols.get("c")
+        if a is None or b is None or c is None:
+            return
+        lay = wrap.layout()
+        for cw in (a, b, c):
+            lay.removeWidget(cw)
+        for i in range(3):
+            try:
+                lay.setRowStretch(i, 0)
+                lay.setColumnStretch(i, 0)
+            except Exception:
+                pass
+        if mode == "stack":
+            lay.addWidget(a, 0, 0, 1, 1)
+            lay.addWidget(b, 1, 0, 1, 1)
+            lay.addWidget(c, 2, 0, 1, 1)
+            lay.setColumnStretch(0, 1)
+            lay.setHorizontalSpacing(0)
+            lay.setVerticalSpacing(10)
+        elif mode == "two":
+            # 699–899：左列固定 219（218 是身份/操作区的最小宽度，210 会横向溢 1px）；
+            # 右列 flex，B 在上 C 在下。三个开关用等宽 67px 可容纳（大师评级不带前缀
+            # 图标，避免 699 宽时把文字压到 71px 裁切；选中态由金色样式区分）。
+            lay.addWidget(a, 0, 0, 2, 1)
+            lay.addWidget(b, 0, 1, 1, 1)
+            lay.addWidget(c, 1, 1, 1, 1)
+            lay.setColumnStretch(0, 0)
+            lay.setColumnStretch(1, 1)
+            lay.setRowStretch(0, 0)
+            lay.setRowStretch(1, 1)
+            # 640 宽时左列的最小宽度由 A(219)+B 最小宽(376)+列间距+左右边距决定；
+            # 间距 8 + 更窄的 wrap/root 边距把总内容宽压到 615px（viewport 618），
+            # 避免第三个开关加入后 640 宽出现 9px 横向溢出。
+            lay.setHorizontalSpacing(8)
+            lay.setVerticalSpacing(8)
+        else:
+            lay.addWidget(a, 0, 0, 1, 1)
+            lay.addWidget(b, 0, 1, 1, 1)
+            lay.addWidget(c, 0, 2, 1, 1)
+            lay.setColumnStretch(0, 0)
+            lay.setColumnStretch(1, 3)
+            lay.setColumnStretch(2, 2)
+            lay.setHorizontalSpacing(18)
+            lay.setVerticalSpacing(0)
+
+    def _sync_header_band_height(self) -> None:
+        """顶部信息带高度=内容实际高度（受最小作品区约束），并固定头部高度，杜绝重叠。"""
+        if getattr(self, "_closed", False) or not getattr(self, "_header_mode", False):
+            return
+        wrap = getattr(self, "_header_wrap", None)
+        if wrap is None:
+            return
+        try:
+            width = int(self.width() or 0)
+            height_dialog = int(self.height() or 0)
+            mode = self._header_band_mode()
+            cols = getattr(self, "_header_col_widgets", {}) or {}
+            # 先在当前宽度下重排，再定列宽和内边距。
+            self._arrange_header_band(mode)
+            root_m = (5, 6, 3, 4) if mode == "two" else ((10, 8, 8, 8) if mode == "stack" else (12, 10, 10, 10))
+            wrap_m = (2, 4, 2, 4) if mode == "two" else ((6, 8, 6, 8) if mode == "stack" else (10, 6, 10, 6))
+            try:
+                self.left_root.setContentsMargins(*root_m)
+                self.left_root.setSpacing(10 if mode == "stack" else (8 if mode == "two" else 10))
+            except Exception:
+                pass
+            lay = wrap.layout()
+            if lay is not None:
+                try:
+                    lay.setContentsMargins(*wrap_m)
+                except Exception:
+                    pass
+            if mode == "stack":
+                for col in cols.values():
+                    col.setMinimumWidth(0)
+                    col.setMaximumWidth(16777215)
+                    col.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            elif mode == "two":
+                a = cols.get("a")
+                if a is not None:
+                    a.setFixedWidth(219)
+                    a.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+                for key in ("b", "c"):
+                    col = cols.get(key)
+                    if col is not None:
+                        col.setMinimumWidth(0)
+                        col.setMaximumWidth(16777215)
+                        col.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            else:
+                a = cols.get("a")
+                if a is not None:
+                    a.setFixedWidth(252)
+                    a.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+                for key in ("b", "c"):
+                    col = cols.get(key)
+                    if col is not None:
+                        col.setMinimumWidth(0)
+                        col.setMaximumWidth(16777215)
+                        col.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            # 当前实际可用宽度（滚动条显示前）；用 heightForWidth 计算实际换行高度。
+            try:
+                inner_w = max(200, int(self.left_frame.width()) - root_m[0] - root_m[2])
+            except Exception:
+                inner_w = max(200, width - 20 - root_m[0] - root_m[2])
+            lay.invalidate()
+            lay.activate()
+            try:
+                wrap.resize(inner_w, max(10, wrap.sizeHint().height()))
+                lay.activate()
+            except Exception:
+                pass
+            hfw = -1
+            try:
+                hfw = int(wrap.heightForWidth(inner_w))
+            except Exception:
+                hfw = -1
+            content_h = hfw if hfw > 0 else int(wrap.sizeHint().height())
+            hint = content_h + root_m[1] + root_m[3]
+            # 以 QVBox 当前真实的 body 边距/间距、作品区最小高度和底部区最小高度
+            # 反推头部上限，不能用固定估值：960×720 时作品区实际最小 279，若仍按
+            # 320/47 估算会把头部多算 24px，QVBox 只能压扁作品区并与其重叠。
+            top_h = 62
+            try:
+                bm = self.body_layout.contentsMargins()
+                body_v = max(0, int(bm.top()) + int(bm.bottom()))
+                gap = max(0, int(self.body_layout.spacing()))
+            except Exception:
+                body_v, gap = (22 if width < 960 else 30), (8 if width < 960 else 12)
+            try:
+                mid_min = int(self.mid_frame.minimumSizeHint().height())
+            except Exception:
+                mid_min = 0
+            if mid_min <= 40:
+                mid_min = 200 if height_dialog < 760 else 320
+            try:
+                right_real = int(self.right_frame.minimumSizeHint().height())
+            except Exception:
+                right_real = 0
+            if right_real <= 0:
+                right_real = 47 if bool(getattr(self, "_right_collapsed", True)) else 180
+            # 右边框自身 2px 不被 QFrame.minimumSizeHint 计入时补上，留 2px 余量防止取整误差。
+            max_h = height_dialog - top_h - body_v - 2 * gap - mid_min - right_real - 2
+            max_h = max(190, int(max_h))
+            # QScrollArea 的 viewport 比外框少 2px 边框；外框按 hint+2 给足，
+            # 避免内容刚好等于外框时冒出 2px 级滚动条/横向重排。
+            height = max(190, min(int(hint) + 2, max_h))
+            self.left_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.left_frame.setMinimumHeight(height)
+            self.left_frame.setMaximumHeight(height)
+            # 窄高窗口里，"头部内容全露 + 作品区/底部区按自然高度" 超过可用高度时，
+            # QVBoxLayout 会把作品区/底部区压到某个下限后仍保留左栏 Fixed 高度，导致
+            # left_frame 溢出盖住 mid_frame（960×720、640×800 的 footer/链接被挡）。
+            # 此时显式把三段高度都定为可容纳的总和：头部始终拿完整内容高度，剩余
+            # 空间由作品区与底部区按比例共享（各自内部滚动），不再依赖 QVBox 的不足分配。
+            collapsed = bool(getattr(self, "_right_collapsed", False))
+            try:
+                # 先还原作品区/底部区的弹性，避免上一次窄高适配留下的 Fixed 高度沿用。
+                self.mid_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+                self.mid_frame.setMinimumHeight(0)
+                self.mid_frame.setMaximumHeight(16777215)
+                self.right_frame.setSizePolicy(
+                    QSizePolicy.Expanding,
+                    QSizePolicy.Fixed if collapsed else QSizePolicy.Expanding,
+                )
+                self.right_frame.setMinimumHeight(0)
+                self.right_frame.setMaximumHeight(84 if collapsed else 390)
+                available = max(0, height_dialog - top_h - body_v - 2 * gap)
+                # available 已扣除两段 gap；头部拿满后，剩下的就是 mid + right 的合计高度。
+                remaining = available - height
+                tight = False
+                mid_h = 0
+                right_h = 0
+                if collapsed:
+                    # 底部区折叠时自然分配已足够（mid 弹性占满剩余）；仅在极端矮窗时兜底。
+                    if remaining < 250:
+                        right_h = 45
+                        mid_h = max(120, remaining - right_h)
+                        tight = True
+                elif remaining < 440:
+                    # 展开的底部区与作品区各占一半，最低给底部区 130；头部高度不参与压缩。
+                    right_h = max(130, min(230, remaining // 2))
+                    mid_h = max(120, remaining - right_h)
+                    tight = True
+                if tight:
+                    self.mid_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                    self.mid_frame.setMinimumHeight(mid_h)
+                    self.mid_frame.setMaximumHeight(mid_h)
+                    self.right_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                    self.right_frame.setMinimumHeight(right_h)
+                    self.right_frame.setMaximumHeight(right_h)
+                self._body_fit_tight = tight
+            except Exception:
+                self._body_fit_tight = False
+            try:
+                self.left_root.activate()
+                self.body_layout.invalidate()
+                self.body_layout.activate()
+            except Exception:
+                pass
+            self._header_band_height = height
+            self._header_band_content_hint = int(hint)
+        except Exception:
+            pass
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
+        if getattr(self, "_applying_responsive", False):
+            return
         self._apply_responsive_widths()
 
     # ------------------------------------------------------------------ top bar
@@ -1353,12 +2109,62 @@ class ArtistDetailDialog(QDialog):
             h.addWidget(t)
         return w
 
+    def _ensure_header_band(self) -> None:
+        """构建顶部信息带的三列容器（身份/标签、文件夹/分类、简介/链接）。
+
+        列由 `_arrange_header_band` 按宽度动态排布（≥900 三列，620–899 两列，<620 堆叠）。
+        """
+        if self._header_wrap is not None:
+            return
+        wrap = QWidget(self.left_content)
+        wrap.setObjectName("dtHeaderBand")
+        wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        row = QGridLayout(wrap)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(18)
+        cols: dict[str, QVBoxLayout] = {}
+        self._header_col_widgets = {}
+        for key, stretch in (("a", 0), ("b", 3), ("c", 2)):
+            colw = QWidget(wrap)
+            colw.setObjectName("dtHeaderCol" + key.upper())
+            colw.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+            if key == "a":
+                colw.setMinimumWidth(240)
+                colw.setMaximumWidth(270)
+            lay = QVBoxLayout(colw)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(8)
+            cols[key] = lay
+            self._header_col_widgets[key] = colw
+        self.left_root.addWidget(wrap)
+        self._header_wrap = wrap
+        self._left_cols = cols
+
+    def _detach_left_footer(self) -> None:
+        """在清空列布局前把持久底部操作区取出，避免随子控件一起销毁。"""
+        footer = getattr(self, "left_footer", None)
+        if footer is None:
+            return
+        layouts = [getattr(self, "left_layout", None)]
+        layouts.extend(list((getattr(self, "_left_cols", None) or {}).values()))
+        for lay in layouts:
+            if lay is None:
+                continue
+            try:
+                lay.removeWidget(footer)
+            except Exception:
+                pass
+        try:
+            footer.hide()
+        except Exception:
+            pass
+
     def _render_left(self, reset_scroll: bool = False) -> None:
         if not hasattr(self, "left_body"):
             return
         width = self.width()
-        compact = width < self.COMPACT_BELOW
-        left_w = 380 if width >= 1320 else (276 if compact else 320)
+        compact = width < self.COMPACT_BELOW or bool(getattr(self, "_header_mode", False))
+        left_w = self._left_col_width(width)
         inner = max(150, left_w - 2 - 10 - 22)  # 边框 + 滚动条 + 左右边距
         try:
             old_val = 0 if reset_scroll else int(self.left_scroll.verticalScrollBar().value())
@@ -1382,14 +2188,28 @@ class ArtistDetailDialog(QDialog):
         self.tax_selected_label = None
         self.tax_scope_hint = None
         self.tax_reload_btn = None
+        self.tax_pool_btn = None
+        self.tax_empty_label = None
+        self._tax_chips_scroll = None
+        self._tax_custom_row = None
+        self._tax_group_widget = None
         self._tax_chips_layout = None
         self._tax_chip_buttons = {}
         self._tax_chip_meta = {}
-        clear_layout(self.left_body)
+        self._detach_left_footer()
+        if getattr(self, "_header_mode", False):
+            self._ensure_header_band()
+            self.left_body = _LeftColumnRouter(self)
+            for col in (self._left_cols or {}).values():
+                _clear_layout_quiet(col)
+        else:
+            self.left_body = self.left_root
+            _clear_layout_quiet(self.left_root)
         artist = self.artist
         name = str(artist.get("name") or "未命名画师").strip() or "未命名画师"
         platform = str(artist.get("platform") or "").strip()
         avatar_ref = str(artist.get("avatar") or "").strip()
+        self._left_cur_col = "a"
 
         # ---- 档案头 ----
         header = QWidget(self.left_content)
@@ -1451,11 +2271,15 @@ class ArtistDetailDialog(QDialog):
         self.left_body.addWidget(tags)
 
         # ---- 收藏 / 置顶 ----
-        frow = QHBoxLayout()
+        flags_host = QWidget(self.left_content)
+        flags_host.setObjectName("dtHeaderFlags")
+        frow = QHBoxLayout(flags_host)
+        frow.setContentsMargins(0, 0, 0, 0)
         frow.setSpacing(8)
         for field, normal_text, active_text, tooltip in (
             ("is_favorite", "☆ 收藏", "★ 已收藏", "收藏或取消收藏该画师"),
             ("is_pinned", "◇ 置顶", "◆ 已置顶", "置顶或取消置顶该画师"),
+            ("is_master", "大师评级", "已评大师", "标记或取消该画师的大师评级（与收藏/置顶独立）"),
         ):
             btn = QPushButton(normal_text)
             btn.setProperty("dtRole", "toggle")
@@ -1467,10 +2291,10 @@ class ArtistDetailDialog(QDialog):
             btn.released.connect(lambda f=field: self._toggle_flag(f))
             frow.addWidget(btn, 1)
             self._flag_buttons[field] = btn
-        self.left_body.addLayout(frow)
+        self.left_body.addWidget(flags_host)
 
-        # ---- 所属文件夹 ----
-        self.left_body.addWidget(self._left_section_row("所属文件夹"))
+        # ---- 所属文件夹（头部模式下与主分类同行，节省 699 宽纵向空间）----
+        self._left_cur_col = "b"
         self.folder_combo = ArrowComboBox(self.left_content)
         self.folder_combo.setObjectName("dtFolderCombo")
         self.folder_combo.setMinimumHeight(34)
@@ -1486,30 +2310,83 @@ class ArtistDetailDialog(QDialog):
         self.folder_hint.setProperty("dtRole", "hint")
         _tone(self.folder_hint, "muted")
         self.folder_hint.setVisible(False)
-        self.left_body.addWidget(self.folder_hint)
+        if getattr(self, "_header_mode", False):
+            meta = QWidget(self.left_content)
+            meta.setObjectName("dtHeaderMetaRow")
+            mh = QHBoxLayout(meta)
+            mh.setContentsMargins(0, 0, 0, 0)
+            mh.setSpacing(6)
+            flab = _plain_label("所属文件夹", wrap=False)
+            flab.setObjectName("dtHeaderFieldLabel")
+            mh.addWidget(flab)
+            mh.addWidget(self.folder_combo, 1)
+            mlab = _plain_label("主分类", wrap=False)
+            mlab.setObjectName("dtHeaderFieldLabel")
+            mh.addWidget(mlab)
+            hint_icon = QLabel("?", meta)
+            hint_icon.setObjectName("dtHintIcon")
+            hint_icon.setFixedSize(18, 18)
+            hint_icon.setAlignment(Qt.AlignCenter)
+            hint_icon.setToolTip(
+                "主分类与细分标签独立保存，不会改写 style_tags。"
+                "细分标签只显示已标记项；点「＋ 添加细分标签」展开全部可选标签。"
+            )
+            hint_icon.setAccessibleName("分类说明：细分标签只显示已标记项，点添加细分标签展开全部")
+            mh.addWidget(hint_icon, 0, Qt.AlignVCenter)
+            combo = ArrowComboBox(meta)
+            combo.setObjectName("dtTaxMainCombo")
+            combo.setMinimumHeight(34)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            combo.setAccessibleName("主分类")
+            combo.setToolTip("修改画师的主分类；点击「保存分类」后写入档案")
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(4)
+            self._populate_tax_main_combo(combo)
+            combo.currentIndexChanged.connect(self._on_tax_main_changed)
+            self._header_tax_combo = combo
+            self.tax_main_combo = combo
+            mh.addWidget(combo, 1)
+            self.left_body.addWidget(meta)
+            self.left_body.addWidget(self.folder_hint)
+        else:
+            self.left_body.addWidget(self._left_section_row("所属文件夹"))
+            self.left_body.addWidget(self.folder_combo)
+            self.left_body.addWidget(self.folder_hint)
 
         # ---- 主分类 / 二级分类标注（仅改 main_tag / sub_tags，不动 style_tags） ----
         self._render_taxonomy_section()
 
         # ---- 简介 ----
+        self._left_cur_col = "c"
+        header_mode = bool(getattr(self, "_header_mode", False))
         bio = " ".join(str(artist.get("bio") or "").split()).strip()
         self._bio_full_text = bio
         bio_head = self._left_section_row("简介")
+        bio_limit = 52 if header_mode else 120
+        bio_toggle = None
+        if bio and len(bio) > bio_limit:
+            bio_toggle = QPushButton("收起简介" if self._bio_expanded else "展开全文")
+            bio_toggle.setObjectName("dtBioToggle")
+            bio_toggle.setCursor(Qt.PointingHandCursor)
+            bio_toggle.setAccessibleName("展开或收起画师简介")
+            bio_toggle.clicked.connect(self._toggle_bio)
+            if header_mode:
+                # 头部模式把「展开全文」并入“简介”标题行，省出一整行高度。
+                bh_lay = bio_head.layout()
+                if bh_lay is not None:
+                    bh_lay.addWidget(bio_toggle)
         self.left_body.addWidget(bio_head)
         if bio:
-            show_bio = bio if self._bio_expanded or len(bio) <= 120 else bio[:120].rstrip() + "…"
+            show_bio = bio if self._bio_expanded or len(bio) <= bio_limit else bio[:bio_limit].rstrip() + "…"
             bio_lab = _plain_label(show_bio, "dtBio", wrap=True, selectable=True)
             bio_lab.setAlignment(Qt.AlignTop | Qt.AlignLeft)
             bio_lab.setAccessibleName("画师简介")
+            if header_mode:
+                bio_lab.setToolTip(bio)
             self._bio_label = bio_lab
             self.left_body.addWidget(bio_lab)
-            if len(bio) > 120:
-                tbtn = QPushButton("收起简介" if self._bio_expanded else "展开全文（%d 字）" % len(bio))
-                tbtn.setObjectName("dtBioToggle")
-                tbtn.setCursor(Qt.PointingHandCursor)
-                tbtn.setAccessibleName("展开或收起画师简介")
-                tbtn.clicked.connect(self._toggle_bio)
-                self.left_body.addWidget(tbtn)
+            if bio_toggle is not None and not header_mode:
+                self.left_body.addWidget(bio_toggle)
         else:
             self.left_body.addWidget(_plain_label("暂无简介", "dtEmptyLine", wrap=True))
 
@@ -1517,13 +2394,31 @@ class ArtistDetailDialog(QDialog):
         links = _collect_links(artist)
         if links:
             self.left_body.addWidget(self._left_section_row("社交链接", str(len(links))))
-            for label, url in links:
+            link_grid = None
+            if header_mode:
+                # 头部两列模式下社交链接压成两列小字按钮，避免挤占纵向空间。
+                link_host = QWidget(self.left_content)
+                link_host.setObjectName("dtHeaderLinks")
+                link_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+                link_grid = QGridLayout(link_host)
+                link_grid.setContentsMargins(0, 0, 0, 0)
+                link_grid.setHorizontalSpacing(4)
+                link_grid.setVerticalSpacing(2)
+                link_grid.setColumnStretch(0, 1)
+                link_grid.setColumnStretch(1, 1)
+                self.left_body.addWidget(link_host)
+            for idx, (label, url) in enumerate(links):
                 host = _host_of(url)
                 text = f"{label} · {host}" if (label and label != host) else host
-                if len(text) > 46:
-                    text = text[:45] + "…"
+                text_limit = 20 if header_mode else 46
+                if len(text) > text_limit:
+                    text = text[:text_limit - 1] + "…"
                 b = QPushButton(text)
                 b.setObjectName("dtLinkButton")
+                if header_mode:
+                    b.setProperty("compact", "true")
+                    b.setMinimumHeight(24)
+                    b.setMaximumHeight(28)
                 b.setCursor(Qt.PointingHandCursor)
                 b.setToolTip(url + "\n（点击在浏览器打开；右键或聚焦后 Ctrl+C 可复制链接）")
                 b.setAccessibleName("打开链接：" + label + " " + host)
@@ -1536,7 +2431,10 @@ class ArtistDetailDialog(QDialog):
                     lambda pos, button=b, u=url: self._show_link_menu(button, pos, u)
                 )
                 b.clicked.connect(lambda _checked=False, u=url: self._open_link(u))
-                self.left_body.addWidget(b)
+                if header_mode and link_grid is not None:
+                    link_grid.addWidget(b, idx // 2, idx % 2)
+                else:
+                    self.left_body.addWidget(b)
 
         # ---- 代表作（左栏底部：档案/链接下方，用户 m13590 / README 168-172）----
         self.left_reps_host = QWidget(self.left_content)
@@ -1549,12 +2447,26 @@ class ArtistDetailDialog(QDialog):
         self._render_left_reps()
 
         self.left_body.addStretch(1)
+        # 固定操作区（重抓信息 / 移出爬虫 / 删除画师）在头部模式下放在身份列底部。
+        if getattr(self, "_header_mode", False) and getattr(self, "_left_cols", None):
+            for lay in self._left_cols.values():
+                try:
+                    lay.removeWidget(self.left_footer)
+                except Exception:
+                    pass
+            a_lay = self._left_cols["a"]
+            # A 列自己吃掉剩余高度，避免档案头被 QGridLayout 拉伸后把底部操作区
+            # 顶出信息带（699 宽时曾把 footer 挤到 viewport 之外）。
+            a_lay.addStretch(1)
+            a_lay.addWidget(self.left_footer)
+            self.left_footer.show()
         self._populate_folder_combo()
         self._sync_flag_buttons()
         self._sync_left_actions()
         self._sync_taxonomy_controls()
         if old_val:
             QTimer.singleShot(0, lambda v=old_val: self._restore_left_scroll(v))
+        QTimer.singleShot(0, self._sync_header_band_height)
 
     def _restore_left_scroll(self, value: int) -> None:
         if self._closed or not hasattr(self, "left_scroll"):
@@ -1611,6 +2523,7 @@ class ArtistDetailDialog(QDialog):
         mapping = {
             "is_favorite": ("★ 已收藏", "☆ 收藏", "收藏或取消收藏该画师"),
             "is_pinned": ("◆ 已置顶", "◇ 置顶", "置顶或取消置顶该画师"),
+            "is_master": ("已评大师", "大师评级", "标记或取消该画师的大师评级（与收藏/置顶独立）"),
         }
         for field, btn in list(self._flag_buttons.items()):
             if btn is None:
@@ -1622,7 +2535,10 @@ class ArtistDetailDialog(QDialog):
             btn.blockSignals(False)
             btn.setText(active_text if checked else normal_text)
             btn.setToolTip(tip if loaded else "正在加载画师资料，请稍候…")
-            btn.setAccessibleName(("取消" if checked else "") + ("收藏画师" if field == "is_favorite" else "置顶画师"))
+            if field == "is_master":
+                btn.setAccessibleName("取消大师评级" if checked else "大师评级画师")
+            else:
+                btn.setAccessibleName(("取消" if checked else "") + ("收藏画师" if field == "is_favorite" else "置顶画师"))
             btn.setEnabled(allowed)
 
     def _sync_left_actions(self) -> None:
@@ -1737,13 +2653,17 @@ class ArtistDetailDialog(QDialog):
         """左栏「分类与标签」：主分类下拉 + 单一自由细分的标签集合 + 显式保存。"""
         if not hasattr(self, "left_body"):
             return
-        self.left_body.addWidget(self._left_section_row("分类与标签"))
+        header_mode = bool(getattr(self, "_header_mode", False))
+        section = self._left_section_row("分类与标签")
+        if header_mode:
+            section.setVisible(False)
+        self.left_body.addWidget(section)
         panel = QWidget(self.left_content)
         panel.setObjectName("dtTaxSection")
         panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         v = QVBoxLayout(panel)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(7)
+        v.setSpacing(5 if header_mode else 7)
 
         intro = _plain_label(
             "主分类与细分标签独立保存，不会改写现有的 style_tags（风格标签）。"
@@ -1751,32 +2671,61 @@ class ArtistDetailDialog(QDialog):
             "再试用 DSH 自动分类（仅处理未分类 / 未标注的画师）。",
             "dtTaxSectionHint", wrap=True,
         )
+        intro.setVisible(False)
         v.addWidget(intro)
 
-        main_row = QHBoxLayout()
-        main_row.setContentsMargins(0, 0, 0, 0)
-        main_row.setSpacing(8)
-        main_lab = _plain_label("主分类", wrap=False)
-        main_lab.setObjectName("dtTaxRowLabel")
-        main_lab.setMinimumWidth(42)
-        main_row.addWidget(main_lab)
-        combo = ArrowComboBox(panel)
-        combo.setObjectName("dtTaxMainCombo")
-        combo.setMinimumHeight(34)
-        combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        combo.setAccessibleName("主分类")
-        combo.setToolTip("修改画师的主分类；点击「保存分类」后写入档案")
-        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        combo.setMinimumContentsLength(5)
-        self._populate_tax_main_combo(combo)
-        combo.currentIndexChanged.connect(self._on_tax_main_changed)
-        self.tax_main_combo = combo
-        main_row.addWidget(combo, 1)
-        v.addLayout(main_row)
+        if header_mode and getattr(self, "_header_tax_combo", None) is not None:
+            # 头部模式：主分类下拉已与「所属文件夹」并入同一行。
+            self.tax_main_combo = self._header_tax_combo
+        else:
+            main_row = QHBoxLayout()
+            main_row.setContentsMargins(0, 0, 0, 0)
+            main_row.setSpacing(8)
+            main_lab = _plain_label("主分类", wrap=False)
+            main_lab.setObjectName("dtTaxRowLabel")
+            main_lab.setMinimumWidth(42)
+            main_row.addWidget(main_lab)
+            hint_icon = QLabel("?", panel)
+            hint_icon.setObjectName("dtHintIcon")
+            hint_icon.setFixedSize(18, 18)
+            hint_icon.setAlignment(Qt.AlignCenter)
+            hint_icon.setToolTip(
+                "细分标签只显示已标记项；点「＋ 添加细分标签」展开全部可选标签。"
+                "先选择主分类/细分标签并保存；DSH 自动分类只处理未分类/未标注画师，"
+                "不会改写 style_tags。"
+            )
+            hint_icon.setAccessibleName("分类说明：细分标签只显示已标记项，点添加细分标签展开全部")
+            main_row.addWidget(hint_icon, 0, Qt.AlignVCenter)
+            combo = ArrowComboBox(panel)
+            combo.setObjectName("dtTaxMainCombo")
+            combo.setMinimumHeight(34)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            combo.setAccessibleName("主分类")
+            combo.setToolTip("修改画师的主分类；点击「保存分类」后写入档案")
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(5)
+            self._populate_tax_main_combo(combo)
+            combo.currentIndexChanged.connect(self._on_tax_main_changed)
+            self.tax_main_combo = combo
+            main_row.addWidget(combo, 1)
+            v.addLayout(main_row)
 
         scope = _plain_label("", "dtTaxScopeHint", wrap=True)
         self.tax_scope_hint = scope
+        scope.setVisible(False)
         v.addWidget(scope)
+
+        pool_btn = make_button("＋ 添加细分标签", "", "dtTaxPoolToggle", "展开全部可选细分标签")
+        pool_btn.setCheckable(True)
+        pool_btn.setAccessibleName("添加细分标签（展开全部可选标签）")
+        pool_btn.clicked.connect(self._on_tax_pool_toggle)
+        self.tax_pool_btn = pool_btn
+        if not header_mode:
+            v.addWidget(pool_btn, 0, Qt.AlignLeft)
+
+        empty_lab = _plain_label("未标记细分标签", "dtTaxEmptyLabel", wrap=False)
+        self.tax_empty_label = empty_lab
+        v.addWidget(empty_lab)
 
         chips_host = QWidget(panel)
         chips_host.setObjectName("dtTaxChipsHost")
@@ -1786,14 +2735,22 @@ class ArtistDetailDialog(QDialog):
         chips_lay.setSpacing(9)
         self.tax_chips_host = chips_host
         self._tax_chips_layout = chips_lay
+        # 头部模式不再给已选细分再套一层 QScrollArea：内嵌滚动区会先按自身
+        # sizeHint 计算 FlowLayout，把 3 个已选标签折成多行并裁切第 3 个；
+        # 直接随内容撑开，整条信息带由外层 left_scroll 统一滚动（仅超上限时）。
         v.addWidget(chips_host)
         self._rebuild_tax_chips()
 
         selected = _plain_label("", "dtTaxSelectedLabel", wrap=True)
         self.tax_selected_label = selected
+        if header_mode:
+            selected.setVisible(False)
         v.addWidget(selected)
 
-        custom_row = QHBoxLayout()
+        custom_w = QWidget(panel)
+        custom_w.setObjectName("dtTaxCustomRow")
+        self._tax_custom_row = custom_w
+        custom_row = QHBoxLayout(custom_w)
         custom_row.setContentsMargins(0, 0, 0, 0)
         custom_row.setSpacing(6)
         edit = QLineEdit(panel)
@@ -1812,7 +2769,7 @@ class ArtistDetailDialog(QDialog):
         add_btn.setMinimumHeight(32)
         add_btn.clicked.connect(self._on_tax_add_custom)
         custom_row.addWidget(add_btn)
-        v.addLayout(custom_row)
+        v.addWidget(custom_w)
 
         custom_hint = _plain_label(
             "细分标签集合不再分内容题材 / 画风：可自由选择内置标签或添加自定义标签，点击标签即选中/取消；"
@@ -1820,6 +2777,7 @@ class ArtistDetailDialog(QDialog):
             "单个标签最多 16 字，已选总数最多 10 个。",
             "dtTaxCustomHint", wrap=True,
         )
+        custom_hint.setVisible(False)
         v.addWidget(custom_hint)
 
         err = _plain_label("", "dtTaxErrorLabel", wrap=True)
@@ -1837,8 +2795,13 @@ class ArtistDetailDialog(QDialog):
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 2, 0, 0)
         footer.setSpacing(6)
+        if header_mode:
+            # 两列/三列紧凑头部：把「＋ 添加细分标签」与保存操作并排，省一整行。
+            footer.addWidget(pool_btn, 0)
         save_hint = _plain_label("保存后立即写入档案并保留 style_tags。", "dtTaxSaveHint", wrap=True)
-        footer.addWidget(save_hint, 1)
+        save_hint.setVisible(False)
+        footer.addWidget(save_hint)
+        footer.addStretch(1)
         discard = make_button("放弃更改", "", "dtTaxDiscardBtn", "恢复到已保存的主分类与二级分类")
         discard.setAccessibleName("放弃分类更改")
         discard.clicked.connect(self._on_tax_discard)
@@ -1878,6 +2841,7 @@ class ArtistDetailDialog(QDialog):
         gw = QWidget(host)
         gw.setObjectName("dtTaxGroup")
         gw.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._tax_group_widget = gw
         gv = QVBoxLayout(gw)
         gv.setContentsMargins(0, 0, 0, 0)
         gv.setSpacing(5)
@@ -1885,9 +2849,11 @@ class ArtistDetailDialog(QDialog):
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(6)
         glab = _plain_label(title, "dtTaxGroupLabel", wrap=False)
+        glab.setVisible(False)
         head.addWidget(glab)
         if key in ("subject", "style", "all", "custom", "saved"):
             tip = _plain_label("可多选 · 可自定义", "dtTaxGroupCount", wrap=False)
+            tip.setVisible(False)
             head.addWidget(tip)
         head.addStretch(1)
         gv.addLayout(head)
@@ -1926,7 +2892,7 @@ class ArtistDetailDialog(QDialog):
         if host is None or layout is None or self._closed:
             return
         try:
-            clear_layout(layout)
+            _clear_layout_quiet(layout)
         except Exception:
             pass
         self._tax_chip_buttons = {}
@@ -1972,12 +2938,20 @@ class ArtistDetailDialog(QDialog):
             host.updateGeometry()
         except Exception:
             pass
+        QTimer.singleShot(0, self._sync_header_band_height)
 
     def _rebuild_tax_chips_after_deselect(self) -> None:
         if self._closed:
             return
         self._rebuild_tax_chips()
         self._sync_taxonomy_controls()
+
+    def _on_tax_pool_toggle(self) -> None:
+        if self._closed:
+            return
+        self._tax_pool_open = not bool(getattr(self, "_tax_pool_open", False))
+        self._sync_taxonomy_controls()
+        QTimer.singleShot(0, self._sync_header_band_height)
 
     def _on_tax_main_changed(self, _index: int = 0) -> None:
         if self._tax_populating or self._closed or not self._tax_loaded or "taxonomy" in self._busy:
@@ -2157,12 +3131,63 @@ class ArtistDetailDialog(QDialog):
         if selected is not None:
             try:
                 custom_count = sum(1 for t in self._tax_draft_subs if _tax_key(t) not in self._tax_builtin_map())
-                bits = ["已选 %d / %d 个细分标签" % (draft_count, MAX_SUB_TAGS)]
-                if custom_count:
-                    bits.append("其中自定义 %d 个" % custom_count)
-                if dirty:
-                    bits.append("有未保存更改")
-                selected.setText(" · ".join(bits))
+                if draft_count == 0 and not dirty:
+                    selected.setText("未标记 · 可点「＋ 添加细分标签」选择")
+                else:
+                    bits = ["已选 %d / %d 个细分标签" % (draft_count, MAX_SUB_TAGS)]
+                    if custom_count:
+                        bits.append("其中自定义 %d 个" % custom_count)
+                    if dirty:
+                        bits.append("有未保存更改")
+                    selected.setText(" · ".join(bits))
+            except RuntimeError:
+                pass
+
+        pool_open = bool(getattr(self, "_tax_pool_open", False))
+        for lab, btn in list(self._tax_chip_buttons.items()):
+            try:
+                key = _tax_key(lab)
+                btn.setVisible(bool(pool_open or key in selected_keys))
+                if not (pool_open or key in selected_keys):
+                    btn.setEnabled(False)
+            except RuntimeError:
+                continue
+        grp = getattr(self, "_tax_group_widget", None)
+        if grp is not None:
+            try:
+                grp.setVisible(bool(pool_open or draft_count))
+            except RuntimeError:
+                grp = None
+        empty = getattr(self, "tax_empty_label", None)
+        if empty is not None:
+            try:
+                empty.setVisible(bool(not pool_open and draft_count == 0))
+            except RuntimeError:
+                pass
+        crow = getattr(self, "_tax_custom_row", None)
+        if crow is not None:
+            try:
+                crow.setVisible(bool(pool_open))
+            except RuntimeError:
+                pass
+        pbtn = getattr(self, "tax_pool_btn", None)
+        if pbtn is not None:
+            try:
+                pbtn.blockSignals(True)
+                pbtn.setChecked(bool(pool_open))
+                pbtn.blockSignals(False)
+                pbtn.setText("收起标签池" if pool_open else "＋ 添加细分标签")
+                pbtn.setToolTip("收起可选标签，只显示已标记项" if pool_open else "展开全部可选细分标签")
+                pbtn.setAccessibleName("收起细分标签池" if pool_open else "添加细分标签（展开全部可选标签）")
+            except RuntimeError:
+                pass
+        host = getattr(self, "tax_chips_host", None)
+        if host is not None and bool(getattr(self, "_header_mode", False)):
+            try:
+                # 只有展开标签池或已有选择时才保留 chips 区域；空态显示“未标记细分标签”。
+                host.setVisible(bool(pool_open or draft_count or self._tax_loading))
+                if host.isVisibleTo(self):
+                    host.updateGeometry()
             except RuntimeError:
                 pass
 
@@ -2198,6 +3223,8 @@ class ArtistDetailDialog(QDialog):
                 reload_btn.setVisible(bool(self._tax_error and not self._tax_loaded and not self._tax_loading and not taxy_busy))
             except RuntimeError:
                 pass
+        if bool(getattr(self, "_header_mode", False)):
+            QTimer.singleShot(0, self._sync_header_band_height)
 
     def _on_tax_discard(self) -> None:
         if self._closed or not self._tax_loaded or self._tax_loading or "taxonomy" in self._busy:
@@ -2206,6 +3233,7 @@ class ArtistDetailDialog(QDialog):
             return
         self._tax_draft_main = self._tax_saved_main
         self._tax_draft_subs = list(self._tax_saved_subs)
+        self._tax_pool_open = False
         self._tax_error = ""
         self._render_left()
         self._notify("已放弃未保存的分类更改。", "info", 1800)
@@ -2246,7 +3274,10 @@ class ArtistDetailDialog(QDialog):
             if isinstance(upd, dict):
                 merged = dict(self.artist)
                 merged.update(upd)
-                for key, field in (("is_favorite", "is_favorite"), ("is_pinned", "is_pinned"), ("folder", "folder_id")):
+                for key, field in (
+                    ("is_favorite", "is_favorite"), ("is_pinned", "is_pinned"),
+                    ("is_master", "is_master"), ("folder", "folder_id"),
+                ):
                     if key in self._busy:
                         merged[field] = self.artist.get(field)
                 self.artist = merged
@@ -2264,6 +3295,7 @@ class ArtistDetailDialog(QDialog):
             self._tax_saved_subs = list(saved_subs)
             self._tax_draft_main = saved_main
             self._tax_draft_subs = list(saved_subs)
+            self._tax_pool_open = False
             self._tax_error = ""
             self._end_busy("taxonomy")
             self._update_top_bar()
@@ -2482,7 +3514,7 @@ class ArtistDetailDialog(QDialog):
 
     # ------------------------------------------------------------------ favorite / pinned
     def _toggle_flag(self, field: str) -> None:
-        if field not in ("is_favorite", "is_pinned"):
+        if field not in ("is_favorite", "is_pinned", "is_master"):
             return
         if self._closed or self._busy or not self._detail_loaded:
             self._sync_flag_buttons()
@@ -2514,8 +3546,10 @@ class ArtistDetailDialog(QDialog):
             self._render_crawler_notice()
             if field == "is_favorite":
                 self._notify("已收藏画师。" if new else "已取消收藏。", "success", 2000)
-            else:
+            elif field == "is_pinned":
                 self._notify("已置顶画师。" if new else "已取消置顶。", "success", 2000)
+            else:
+                self._notify("已标记为大师评级画师。" if new else "已取消大师评级。", "success", 2000)
             self.changed.emit()
 
         def err(exc):
@@ -2524,7 +3558,12 @@ class ArtistDetailDialog(QDialog):
             self.artist[field] = old
             self._end_busy(field)
             self._update_controls()
-            self._notify(("保存收藏状态失败：" if field == "is_favorite" else "保存置顶状态失败：") + _error_text(exc), "error", 5000)
+            prefix = {
+                "is_favorite": "保存收藏状态失败：",
+                "is_pinned": "保存置顶状态失败：",
+                "is_master": "保存大师评级失败：",
+            }.get(field, "保存状态失败：")
+            self._notify(prefix + _error_text(exc), "error", 5000)
 
         self._async(work, ok, err)
 
@@ -2588,8 +3627,60 @@ class ArtistDetailDialog(QDialog):
             return
         self._load_detail()
 
-    def _apply_detail_payload(self, res: Any, initial: bool = False) -> None:
+    @staticmethod
+    def _work_key(work: Any) -> tuple:
+        """作品卡片展示字段的身份键；任何会影响卡片内容的字段变化都会触发重建。"""
+        if not isinstance(work, dict):
+            return ()
+        return tuple(str(work.get(k) if work.get(k) is not None else "") for k in (
+            "id", "work_id", "key", "eagle_item_id", "image", "thumb",
+            "url", "page_url", "source", "title",
+            "date", "created_at", "likes", "bookmarks", "width", "height",
+            "album_id", "album_index", "album_count", "is_album",
+        ))
+
+    @staticmethod
+    def _abs_media_ref(ref: Any, base_url: str) -> str:
+        """把后端相对的 /api/... 媒体 ref 补成绝对 HTTP URL；已绝对的原样返回。"""
+        text = str(ref or "").strip()
+        if not text:
+            return ""
+        if text.startswith("http://") or text.startswith("https://"):
+            return text
+        if text.startswith("/api/") or text.startswith("api/"):
+            base = str(base_url or "").rstrip("/")
+            if base:
+                return base + "/" + text.lstrip("/")
+        return text
+
+    def _normalize_eagle_works(self, raw: Any) -> list[dict]:
+        """清洗 Eagle 画廊作品：绝对 URL、来源标识、按 work key 去重。"""
+        if not isinstance(raw, list):
+            return []
+        base = str(getattr(self.api, "base_url", "") or "")
+        out: list[dict] = []
+        seen: set[tuple] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            work = dict(item)
+            if not str(work.get("source") or "").strip():
+                work["source"] = "eagle"
+            work["image"] = self._abs_media_ref(work.get("image"), base)
+            work["thumb"] = self._abs_media_ref(work.get("thumb"), base)
+            key = self._work_key(work)
+            if any(key):
+                if key in seen:
+                    continue
+                seen.add(key)
+            out.append(work)
+        return out
+
+    def _apply_detail_payload(self, res: Any, initial: bool = False,
+                              poll: bool = False, keep_running: Optional[bool] = None) -> None:
         res = res if isinstance(res, dict) else {}
+        was_running = bool(self._crawler_running)
+        old_eagle_folder_id = str(self._eagle_folder_id or "")
         incoming = res.get("artist") if isinstance(res.get("artist"), dict) else (
             res if res.get("id") else {}
         )
@@ -2601,6 +3692,8 @@ class ArtistDetailDialog(QDialog):
                 merged["is_favorite"] = self.artist.get("is_favorite")
             if "is_pinned" in self._busy:
                 merged["is_pinned"] = self.artist.get("is_pinned")
+            if "is_master" in self._busy:
+                merged["is_master"] = self.artist.get("is_master")
             if "folder" in self._busy:
                 merged["folder_id"] = self.artist.get("folder_id")
         self.artist = merged
@@ -2611,17 +3704,42 @@ class ArtistDetailDialog(QDialog):
         self._detail_error = ""
 
         raw_works = res.get("crawler_works")
-        self._works = [w for w in raw_works if isinstance(w, dict)] if isinstance(raw_works, list) else []
+        crawler_works = [w for w in raw_works if isinstance(w, dict)] if isinstance(raw_works, list) else []
+        eagle_works = self._normalize_eagle_works(res.get("eagle_works"))
+        if eagle_works:
+            incoming_works = eagle_works
+            gallery_source = "eagle"
+        else:
+            # eagle_works 缺失/为空/不可用时保持现有 crawler_works（或代表作）行为。
+            incoming_works = crawler_works
+            gallery_source = "crawler"
+        old_works = self._works if isinstance(self._works, list) else []
+        old_keys = [self._work_key(w) for w in old_works]
+        new_keys = [self._work_key(w) for w in incoming_works]
+        incremental = bool(poll and not initial and self._work_grid is not None)
+        same_source = getattr(self, "_gallery_source", "crawler") == gallery_source
+        same_works = incremental and same_source and new_keys == old_keys
+        append_works = (incremental and same_source and len(new_keys) > len(old_keys)
+                        and new_keys[:len(old_keys)] == old_keys)
+        if same_works:
+            # 保持原有作品 dict、卡片与已加载缩略图原样，避免每 2.5 秒整网格重建导致闪烁。
+            self._works = old_works
+        else:
+            self._works = incoming_works
+        self._gallery_source = gallery_source
         state = res.get("crawler_state") if isinstance(res.get("crawler_state"), dict) else {}
         self._crawler_state = state
-        if "running" in state:
+        if keep_running is not None:
+            # 全局 /api/crawler/status 是任务是否仍在运行的权威来源。
+            self._crawler_running = bool(keep_running)
+        elif "running" in state:
             self._crawler_running = bool(state.get("running"))
         else:
             self._crawler_running = False if initial else self._crawler_running
         self._eagle_folder_id = str(self.artist.get("eagle_folder_id") or "").strip()
 
         # 详情刷新（含爬虫完成后的静默刷新）只在不覆盖用户未保存分类编辑时同步草稿。
-        if "taxonomy" not in self._busy and not self._tax_is_dirty():
+        if not poll and "taxonomy" not in self._busy and not self._tax_is_dirty():
             self._sync_taxonomy_from_artist()
             self._tax_error = ""
 
@@ -2634,20 +3752,51 @@ class ArtistDetailDialog(QDialog):
 
         self._update_top_bar()
         self._sync_poll_timer()
-        self._render_left(reset_scroll=bool(initial))
-        self._render_middle(reset_scroll=bool(initial))
-        self._refresh_eagle_ui()
+        if not poll or initial:
+            # 轮询时左栏（头像/简介/链接/分类编辑区/代表作）完全不动。
+            self._render_left(reset_scroll=bool(initial))
+        if append_works:
+            self._work_grid.append_works(incoming_works[len(old_works):])
+            self._rendered_work_keys = new_keys
+            self._update_mid_header()
+        elif same_works:
+            self._update_mid_header()
+        else:
+            self._render_middle(reset_scroll=bool(initial))
+        if not poll or initial or old_eagle_folder_id != self._eagle_folder_id:
+            # Eagle 下拉只在关联文件夹变化时刷新（刷新会重建选择器并关闭已打开的弹层）。
+            self._refresh_eagle_ui()
         self._update_controls()
         if initial:
             QTimer.singleShot(0, self._load_visible_works)
-        self.changed.emit()
+        if not poll or was_running != self._crawler_running:
+            self.changed.emit()
 
     def _update_mid_header(self) -> None:
         if not hasattr(self, "mid_count"):
             return
         n = len(self._works)
-        self.mid_count.setText("%d 件" % n)
         platform = platform_label(self.artist.get("platform")) if self.artist.get("platform") else "未知来源"
+        eagle_mode = bool(n) and getattr(self, "_gallery_source", "crawler") == "eagle"
+        if hasattr(self, "mid_title"):
+            self.mid_title.setText("Eagle 作品" if eagle_mode else "完整作品")
+        reps = self._rep_source()
+        if not n and reps:
+            self.mid_count.setText("代表作 %d 件" % len(reps))
+            self.mid_sub.setText("来自 %s · 暂无完整爬虫作品 · 点击图片查看大图" % platform)
+            return
+        if eagle_mode:
+            self.mid_count.setText("Eagle · %d 件" % n)
+            if self._detail_error and not self._detail_loaded:
+                self.mid_sub.setText("Eagle 图库 · 暂时无法读取")
+            elif self._crawler_running:
+                self.mid_sub.setText("Eagle 图库 · 正在后台抓取，完成后会自动刷新")
+            elif self._detail_loaded:
+                self.mid_sub.setText("来自 Eagle 图库 · 点击图片查看大图")
+            else:
+                self.mid_sub.setText("来自 Eagle 图库 · 正在载入…")
+            return
+        self.mid_count.setText("%d 件" % n)
         if self._detail_error and not self._detail_loaded:
             self.mid_sub.setText("爬虫作品 · 暂时无法读取")
         elif self._crawler_running:
@@ -2719,9 +3868,28 @@ class ArtistDetailDialog(QDialog):
         except Exception:
             old_val = 0
         self._work_grid = None
-        clear_layout(self.mid_layout)
+        self._rendered_work_keys = []
+        self._mid_reps_cards = []
+        self._mid_reps_grid = None
+        _clear_layout_quiet(self.mid_layout)
+        # WorkGrid 使用 heightForWidth：内容高度变化会让滚动条出现/消失，宽度随之
+        # 变化，进而改变卡片列宽与高度；当内容刚好在视口高度附近时会形成
+        # “滚动条出现→变窄→变矮→滚动条消失→变宽→变高”的无限重排（960×700
+        # 下仅 2 件作品即可触发）。有作品时固定预留右侧 10px 滚动条槽位，切断反馈。
+        self.mid_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarAlwaysOn if self._works else Qt.ScrollBarAsNeeded)
         self._update_mid_header()
-        if self._detail_loading and not self._detail_loaded:
+        reps = self._rep_source()
+        if self._works:
+            grid = WorkGrid(self.images, self._works, self._open_work, self._visible_band, self.mid_content)
+            self._work_grid = grid
+            self.mid_layout.addWidget(grid)
+            self.mid_layout.addStretch(1)
+        elif reps:
+            # m18620：没有完整作品时，代表作占中间栏（不放在左栏，也不再显示空状态）。
+            self.mid_layout.addWidget(self._make_middle_reps())
+            self.mid_layout.addStretch(1)
+        elif self._detail_loading and not self._detail_loaded:
             self.mid_layout.addWidget(self._make_state_widget(
                 "正在加载完整作品…", "正在读取画师档案与爬虫作品，请稍候。"
             ))
@@ -2729,17 +3897,13 @@ class ArtistDetailDialog(QDialog):
             self.mid_layout.addWidget(self._make_state_widget(
                 "完整作品加载失败", "加载画师资料失败：" + self._detail_error, retry=True
             ))
-        elif self._works:
-            grid = WorkGrid(self.images, self._works, self._open_work, self._visible_band, self.mid_content)
-            self._work_grid = grid
-            self.mid_layout.addWidget(grid)
-            self.mid_layout.addStretch(1)
         elif self._detail_loaded:
             self.mid_layout.addWidget(self._make_empty_works())
         else:
             self.mid_layout.addWidget(self._make_state_widget(
                 "正在加载完整作品…", "正在读取画师档案与爬虫作品，请稍候。"
             ))
+        self._rendered_work_keys = [self._work_key(w) for w in self._works if isinstance(w, dict)]
         QTimer.singleShot(0, lambda v=old_val: self._restore_mid_scroll(v))
 
     def _restore_mid_scroll(self, value: int) -> None:
@@ -2753,15 +3917,19 @@ class ArtistDetailDialog(QDialog):
         self._load_visible_works()
 
     def _render_left_reps(self) -> None:
-        """左栏底部「代表作」（档案/链接下方，m13590）：缩略图网格，点击查看代表作品。"""
+        """兼容旧测试保留构建，但 m18620 起代表作显示在中间栏，左栏不再展示。
+
+        `_left_reps_cards` 仍被历史回归用例读取；构建后强制隐藏，用户界面只保留
+        中栏 `dtMidReps` 中的代表作。
+        """
         if self._closed or self.left_reps_host is None or self.left_reps_layout is None:
             return
-        clear_layout(self.left_reps_layout)
+        _clear_layout_quiet(self.left_reps_layout)
         cards: list[MiniWorkCard] = []
         self._left_reps_cards = cards
         reps = self._rep_works or self._extract_reps(self.artist)
         try:
-            self.left_reps_host.setVisible(bool(reps))
+            self.left_reps_host.setVisible(False)
         except Exception:
             pass
         if not reps:
@@ -2780,7 +3948,7 @@ class ArtistDetailDialog(QDialog):
         self.left_reps_layout.addWidget(head)
 
         width = self.width()
-        left_w = 380 if width >= 1320 else (276 if width < self.COMPACT_BELOW else 320)
+        left_w = self._left_col_width(width)
         inner = max(150, left_w - 2 - 10 - 22)  # 边框 + 滚动条 + 左右边距
         mini_w = max(104, min(184, (inner - 8) // 2))
         rw = QWidget(self.left_reps_host)
@@ -2798,14 +3966,63 @@ class ArtistDetailDialog(QDialog):
         self.left_reps_layout.addWidget(rw)
         for card in cards:
             card.load_image()
+        try:
+            self.left_reps_host.setVisible(False)
+        except Exception:
+            pass
+
+    def _rep_source(self) -> list[dict]:
+        """当前代表作来源：后端 detail 的 rep_works 优先，其次列表/档案自带摘要。"""
+        reps = self._rep_works or self._extract_reps(self.artist)
+        return [w for w in reps if isinstance(w, dict)]
+
+    def _make_middle_reps(self) -> QWidget:
+        """中间栏代表作（无完整作品时）：复用等高瀑布流；1 件不拉伸、同高左对齐。"""
+        reps = self._rep_source()
+        self._mid_reps_cards = []
+        self._mid_reps_grid = None
+        w = QWidget(self.mid_content)
+        w.setObjectName("dtMidReps")
+        w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 6, 0, 8)
+        v.setSpacing(10)
+        head = QWidget(w)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        lab = _plain_label("代表作", "dtSectionHeading", wrap=False)
+        hl.addWidget(lab)
+        hl.addStretch(1)
+        hint = _plain_label("%d 件 · 点击查看大图" % len(reps), wrap=False)
+        hint.setProperty("dtRole", "hint")
+        hl.addWidget(hint)
+        v.addWidget(head)
+        if not reps:
+            return w
+        grid_host = QWidget(w)
+        grid_host.setObjectName("dtMidRepsGrid")
+        grid_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        gl = QVBoxLayout(grid_host)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.setSpacing(0)
+        grid = WorkGrid(self.images, reps[:8], self._open_rep, self._visible_band, grid_host)
+        gl.addWidget(grid)
+        self._mid_reps_grid = grid
+        self._mid_reps_cards = list(grid._cards)
+        v.addWidget(grid_host)
+        QTimer.singleShot(0, grid._relayout)
+        QTimer.singleShot(0, grid.load_visible)
+        return w
 
     def _open_rep(self, index: int) -> None:
         index = int(index)
-        if index < 0 or index >= len(self._rep_works):
+        reps = self._rep_source()
+        if index < 0 or index >= len(reps):
             return
         try:
             if self.shell is not None and hasattr(self.shell, "open_viewer") and callable(self.shell.open_viewer):
-                self.shell.open_viewer(self._rep_works, index)
+                self.shell.open_viewer(reps, index)
                 return
             self._notify("图片查看器不可用。", "info")
         except Exception as exc:
@@ -2883,15 +4100,17 @@ class ArtistDetailDialog(QDialog):
             # 已有用户/已保存目标：不覆盖。
             self._pixiv_autofill_done = True
             return
-        pixiv_id = str(self.artist.get("pixiv_id") or "").strip()
-        if not pixiv_id and str(self.artist_id).lower().startswith("pixiv_"):
-            pixiv_id = str(self.artist_id).split("_", 1)[1].strip()
-        if not pixiv_id:
+        # Pixiv 的 pixiv_id 可能存的是非数字 handle（如 komachan_ai），而抓取目标需要数字 ID。
+        # 只要 artist.id 是 pixiv_<digits>，就优先用这个稳定的数字后缀自动填入空目标；
+        # 非数字 handle 不再阻塞自动填充。已有目标已在上面提前返回，不会被覆盖。
+        raw_pixiv_id = str(self.artist.get("pixiv_id") or "").strip()
+        suffix_match = re.fullmatch(r"pixiv_(\d{1,20})", str(self.artist_id or "").strip(), re.IGNORECASE)
+        if suffix_match:
+            raw_pixiv_id = suffix_match.group(1)
+        if not raw_pixiv_id:
             return
-        if target_error("pixiv", pixiv_id):
-            return
-        norm = normalize_target("pixiv", pixiv_id)
-        if not norm:
+        norm = normalize_target("pixiv", raw_pixiv_id)
+        if not norm or target_error("pixiv", norm):
             return
         row["edit"].blockSignals(True)
         row["edit"].setText(norm)
@@ -2986,6 +4205,133 @@ class ArtistDetailDialog(QDialog):
         self._crawler_notice = (str(text or ""), kind) if text else None
         self._render_crawler_notice()
 
+    _FAILED_RESULT_STATES = ("error", "failed", "failure", "cancelled", "canceled", "stopped")
+
+    def _crawl_own_result(self) -> dict:
+        st = self._crawl_status if isinstance(self._crawl_status, dict) else {}
+        results = st.get("results") if isinstance(st.get("results"), dict) else {}
+        own = results.get(self.artist_id)
+        return own if isinstance(own, dict) else {}
+
+    @staticmethod
+    def _result_after_start(result: dict, status: dict) -> bool:
+        """旧任务的结果（updated_at 早于本次 started_at）不能当作本次进度。"""
+        if not isinstance(result, dict) or not result:
+            return False
+        updated = str(result.get("updated_at") or "").strip()
+        started = str(status.get("started_at") or "").strip()
+        if not updated:
+            return False
+        if started:
+            return updated >= started
+        return True
+
+    def _crawl_failures(self) -> int:
+        st = self._crawl_status if isinstance(self._crawl_status, dict) else {}
+        results = st.get("results") if isinstance(st.get("results"), dict) else {}
+        count = 0
+        for entry in results.values():
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("status") or "").lower() not in ("error", "failed", "failure"):
+                continue
+            updated = str(entry.get("updated_at") or "").strip()
+            started = str(st.get("started_at") or "").strip()
+            if started and updated and updated < started:
+                continue
+            count += 1
+        if not count and st.get("last_error") and not st.get("running"):
+            count = 1
+        return count
+
+    def _render_crawler_progress(self) -> None:
+        """右栏进度条 + 阶段文本；只更新既有控件，不重建任何布局。"""
+        bar = getattr(self, "crawl_progress", None)
+        txt = getattr(self, "crawl_progress_text", None)
+        if bar is None or txt is None:
+            return
+        running = bool(self._crawler_running)
+        st = self._crawl_status if isinstance(self._crawl_status, dict) else {}
+        if not running:
+            bar.setVisible(False)
+            if self._eagle_follow:
+                txt.setText("Eagle 同步中：正在把已抓取的作品同步到 Eagle 文件夹…")
+                _tone(txt, "accent")
+                txt.setVisible(True)
+            elif self._eagle_grace:
+                txt.setText("抓取已完成，正在等待 Eagle 同步启动…")
+                _tone(txt, "muted")
+                txt.setVisible(True)
+            else:
+                txt.setText("")
+                txt.setVisible(False)
+            return
+
+        cur = st.get("current") if isinstance(st.get("current"), dict) else {}
+        cur_id = str(cur.get("artist_id") or "")
+        cur_name = str(cur.get("artist_name") or "").strip()
+        msg = str(cur.get("message") or "").strip()
+        phase = str(cur.get("phase") or "").strip()
+        done = _to_int(cur.get("done"))
+        total = _to_int(cur.get("total"))
+        if total <= 0 and msg:
+            m = re.search(r"(\d+)\s*/\s*(\d+)", msg)
+            if m:
+                done, total = int(m.group(1)), int(m.group(2))
+        own = self._crawl_own_result()
+        own_current = cur_id == self.artist_id
+        own_done = own_current and bool(self._result_after_start(own, st))
+
+        parts: list[str] = []
+        pct = -1
+        if own_current:
+            phase_text = msg or phase or "正在抓取"
+            parts.append("阶段：" + phase_text)
+            if total > 0:
+                parts.append("已处理 %d / %d" % (done, total))
+                pct = max(0, min(100, int(round(done * 100.0 / total))))
+            else:
+                parts.append("已处理 %d · 总数统计中" % done)
+        elif cur_id:
+            if own_done or (own and own.get("status") in ("ok", "success") and self._result_after_start(own, st)):
+                cnt = _to_int(own.get("count"))
+                parts.append("本画师抓取已完成%s，正在等待队列收尾" % ("（%d 件）" % cnt if cnt else ""))
+            else:
+                parts.append("排队等待：后台正在处理其他画师%s" % ("（%s）" % cur_name if cur_name else ""))
+        else:
+            # 任务已启动但尚未上报 current：先展示可用的阶段信息。
+            state = self._crawler_state if isinstance(self._crawler_state, dict) else {}
+            state_running = bool(state.get("running")) or str(state.get("status") or "").lower() in ("running", "queued", "pending")
+            # 刚点开始、首次 status 轮询尚未返回时，本地 `_crawler_state` 可能还是上一轮
+            # 的“已完成”快照；不能把旧文案当成本轮进度。此时给出与所选平台一致的
+            # 乐观阶段，下一次 status 返回后由 `current` 的真实阶段覆盖。
+            platform = str(self.artist.get("platform") or "").strip()
+            platform_name = PLATFORM_LABELS.get(platform, platform or "画师")
+            optimistic = "正在抓取 %s 作品…" % platform_name
+            fallback = (msg or phase
+                        or (str(state.get("message") or "").strip() if state_running else "")
+                        or optimistic)
+            parts.append("阶段：" + fallback)
+            parts.append("已处理 — · 总数统计中")
+
+        parts.append("失败 %d" % self._crawl_failures())
+        eagle = st.get("eagle") if isinstance(st.get("eagle"), dict) else {}
+        if eagle.get("running"):
+            parts.append("Eagle 同步中")
+        if self._crawl_status_error:
+            parts.append("状态刷新暂时失败，正在自动重试" + ("（显示上次进度）" if st else ""))
+        text = " · ".join(parts)
+        txt.setText(text)
+        _tone(txt, "accent" if st else "muted")
+        txt.setVisible(True)
+        if pct >= 0:
+            bar.setRange(0, 100)
+            bar.setValue(pct)
+            bar.setAccessibleDescription("%d / %d" % (done, total))
+            bar.setVisible(True)
+        else:
+            bar.setVisible(False)
+
     def _render_crawler_notice(self) -> None:
         if not hasattr(self, "crawl_status") or self._closed:
             return
@@ -2993,12 +4339,16 @@ class ArtistDetailDialog(QDialog):
         badge = getattr(self, "crawler_running_badge", None)
         if badge is not None:
             badge.setVisible(running)
+        self._render_crawler_progress()
         if running:
             state = self._crawler_state if isinstance(self._crawler_state, dict) else {}
             msg = str(state.get("message") or "").strip()
             text = "正在后台抓取完整作品… 完成后会自动刷新作品列表。"
             if msg and ("抓取" in msg or "同步" in msg or "正在" in msg) and len(msg) <= 100:
                 text = "正在抓取：" + msg if not msg.startswith("正在") else msg
+            if self._crawl_status_error:
+                # 状态接口短暂失败时，保留详情里的运行提示，同时把“正在重试”说清楚。
+                text += "（状态刷新暂时失败，正在自动重试）"
             self.crawl_status.setText(text)
             _tone(self.crawl_status, "accent")
             return
@@ -3094,6 +4444,13 @@ class ArtistDetailDialog(QDialog):
                 return True
         self._targets_dirty = False
         return False
+
+    def _reset_crawl_tracking(self) -> None:
+        """新一轮抓取开始（或 409 接管）时清掉上一轮进度/Eagle 跟随状态。"""
+        self._crawl_status = {}
+        self._crawl_status_error = ""
+        self._eagle_follow = False
+        self._eagle_grace = False
 
     def _start_platform_crawl(self, platform: str) -> None:
         """逐平台抓取：严格校验所选平台；提交时携带所有平台当前已填目标，只启动所选平台。"""
@@ -3240,6 +4597,7 @@ class ArtistDetailDialog(QDialog):
             msg = str(res.get("message") or "").strip()
             self._crawler_running = started
             if started:
+                self._reset_crawl_tracking()
                 if not msg:
                     msg = "已保存 %s 目标，正在后台抓取。" % label
                 self._set_crawler_notice(msg, "accent")
@@ -3250,7 +4608,8 @@ class ArtistDetailDialog(QDialog):
                     msg = "已保存 %s 目标。" % label
                 self._set_crawler_notice(msg, "ok")
                 self._notify(msg, "success", 3200)
-            self._render_left()
+            # 启动/保存爬虫目标只更新右栏表单与按钮状态；不要整栏重建左栏，
+            # 否则头像/代表作/分类 chips 会在每次点击开始时无谓闪烁。
             self._update_top_bar()
             self._update_controls()
             self.changed.emit()
@@ -3263,6 +4622,7 @@ class ArtistDetailDialog(QDialog):
             msg = _error_text(exc)
             if isinstance(exc, ApiError) and (exc.code == "crawler_busy" or exc.status == 409):
                 self._crawler_running = True
+                self._reset_crawl_tracking()
                 self._sync_poll_timer()
             self._set_crawler_notice("保存/抓取失败：" + msg, "error")
             self._notify("保存/抓取失败：" + msg, "error", 5600)
@@ -3322,6 +4682,7 @@ class ArtistDetailDialog(QDialog):
             msg = str(res.get("message") or "").strip()
             self._crawler_running = started
             if started:
+                self._reset_crawl_tracking()
                 if not msg:
                     msg = "已保存爬虫目标，正在后台抓取完整作品。"
                 self._set_crawler_notice(msg, "accent")
@@ -3332,7 +4693,7 @@ class ArtistDetailDialog(QDialog):
                     msg = "已保存爬虫目标。"
                 self._set_crawler_notice(msg, "ok")
                 self._notify(msg, "success", 3200)
-            self._render_left()
+            # 同逐平台抓取：保持左栏既有控件与已加载缩略图，局部刷新控件即可。
             self._update_top_bar()
             self._update_controls()
             self.changed.emit()
@@ -3344,6 +4705,7 @@ class ArtistDetailDialog(QDialog):
             msg = _error_text(exc)
             if isinstance(exc, ApiError) and (exc.code == "crawler_busy" or exc.status == 409):
                 self._crawler_running = True
+                self._reset_crawl_tracking()
                 self._sync_poll_timer()
             self._set_crawler_notice("保存/抓取失败：" + msg, "error")
             self._notify("保存/抓取失败：" + msg, "error", 5600)
@@ -3358,35 +4720,129 @@ class ArtistDetailDialog(QDialog):
         if self._closed:
             timer.stop()
             return
-        if self._crawler_running:
+        if self._crawler_running or self._eagle_follow or self._eagle_grace:
             if not timer.isActive():
                 timer.start()
         else:
             timer.stop()
+        self._sync_right_auto_expand()
+
+    def _apply_eagle_follow(self, was_following: bool, just_completed: bool = False) -> None:
+        """抓取完成且服务端已触发 Eagle 同步时继续跟随，避免把同步误报为已完成。"""
+        st = self._crawl_status if isinstance(self._crawl_status, dict) else {}
+        has_eagle = isinstance(st.get("eagle"), dict)
+        eagle = st.get("eagle") if has_eagle else {}
+        eagle_running = bool(eagle.get("running"))
+        eagle_triggered = bool(eagle.get("triggered"))
+        if just_completed:
+            if eagle_running:
+                self._eagle_follow = True
+                self._eagle_grace = False
+            elif was_following:
+                self._eagle_follow = False
+                self._eagle_grace = False
+            elif has_eagle and not eagle_triggered:
+                # 自动同步是异步启动的：在下一轮状态里确认 running/triggered 后决定是否继续跟随。
+                self._eagle_grace = True
+            return
+        if not st:
+            return
+        if was_following and not eagle_running:
+            self._eagle_follow = False
+            self._eagle_grace = False
+            self._notify("Eagle 同步已结束，请在 Eagle 同步面板查看结果。", "info", 3600)
+        elif eagle_running:
+            self._eagle_follow = True
+            self._eagle_grace = False
+        elif self._eagle_grace:
+            if eagle_triggered:
+                self._eagle_grace = False
+                self._notify("Eagle 同步已结束，请在 Eagle 同步面板查看结果。", "info", 3600)
 
     def _poll_crawler(self) -> None:
-        if self._closed or self._poll_inflight or not self._crawler_running:
+        if self._closed or self._poll_inflight:
+            return
+        if not (self._crawler_running or self._eagle_follow or self._eagle_grace):
             return
         if any(k in self._busy for k in ("targets", "crawl", "delete", "remove-crawler", "refresh-info")):
             return
         self._poll_inflight = True
 
         def work():
-            return self.api.artist(self.artist_id)
+            # 详情 + 全局抓取状态；状态接口失败不拖垮详情刷新（可自动重试）。
+            res = self.api.artist(self.artist_id)
+            getter = getattr(self.api, "crawler_status", None) or getattr(self.api, "crawler", None)
+            status = None
+            status_err: Any = "__unsupported__"
+            if callable(getter):
+                try:
+                    status = getter()
+                    status_err = None
+                except Exception as exc:  # noqa: BLE001 - 错误在主线程展示
+                    status_err = exc
+            return {"res": res, "status": status, "status_err": status_err}
 
-        def ok(res):
+        def ok(payload):
             self._poll_inflight = False
             if not self._alive():
                 return
+            payload = payload if isinstance(payload, dict) else {}
+            res = payload.get("res") if isinstance(payload.get("res"), dict) else {}
+            raw_status = payload.get("status")
+            status_err = payload.get("status_err")
+            if isinstance(raw_status, dict) and raw_status.get("ok", True) is not False:
+                self._crawl_status = raw_status
+                self._crawl_status_error = ""
+            elif status_err == "__unsupported__":
+                self._crawl_status_error = ""
+            else:
+                if status_err is None and isinstance(raw_status, dict):
+                    status_err = raw_status.get("error") or raw_status.get("message") or "状态接口暂时不可用"
+                self._crawl_status_error = _error_text(status_err) if isinstance(status_err, (Exception, ApiError)) else str(status_err or "状态接口暂时不可用")
+                if self._crawl_status:
+                    self._crawl_status = dict(self._crawl_status)
+                    self._crawl_status["running"] = bool(self._crawler_running)
+
             was_running = bool(self._crawler_running)
-            res = res if isinstance(res, dict) else {}
+            was_following = bool(self._eagle_follow)
             state = res.get("crawler_state") if isinstance(res.get("crawler_state"), dict) else {}
-            still = bool(state.get("running")) if "running" in state else False
-            self._apply_detail_payload(res, initial=False)
-            if was_running and not self._crawler_running:
+            if was_running:
+                if self._crawl_status and not self._crawl_status_error:
+                    st_raw = self._crawl_status
+                    if st_raw.get("running"):
+                        cur = st_raw.get("current") if isinstance(st_raw.get("current"), dict) else {}
+                        cur_id = str(cur.get("artist_id") or "")
+                        own = self._crawl_own_result()
+                        if cur_id == self.artist_id or not cur_id:
+                            still = True
+                        elif self._result_after_start(own, st_raw) and str(own.get("status") or "").lower() not in ("running", "pending", "queued"):
+                            still = False
+                        else:
+                            still = True
+                    else:
+                        still = False
+                else:
+                    still = bool(state.get("running")) if "running" in state else False
+            else:
+                # 仅跟随 Eagle 同步时，不要被另一个新任务的全局 running 误触发为“本画师又在抓取”。
+                still = False
+
+            self._apply_detail_payload(res, initial=False, poll=True, keep_running=bool(still))
+            completed = was_running and not self._crawler_running
+            if completed:
+                own = self._crawl_own_result() if self._crawl_status else {}
                 st = str(state.get("status") or "").lower()
                 msg = str(state.get("message") or "").strip()
-                if st in ("error", "failed", "failure", "cancelled", "canceled", "stopped"):
+                if self._crawl_status and own and self._result_after_start(own, self._crawl_status):
+                    st = str(own.get("status") or "").lower()
+                    msg = str(own.get("message") or msg).strip()
+                elif self._crawl_status and not msg:
+                    st = "error" if self._crawl_status.get("last_error") else "ok"
+                    msg = str(self._crawl_status.get("last_error") or "").strip()
+                if st in self._FAILED_RESULT_STATES:
+                    # 失败/取消的任务不再等待 Eagle 自动同步，结束轮询并给出明确提示。
+                    self._eagle_follow = False
+                    self._eagle_grace = False
                     if st in ("cancelled", "canceled", "stopped"):
                         text = msg or "抓取任务已停止，作品列表已刷新。"
                         self._set_crawler_notice(text, "warn")
@@ -3399,20 +4855,30 @@ class ArtistDetailDialog(QDialog):
                     text = msg or "抓取已完成，作品已更新。"
                     self._set_crawler_notice(text, "ok")
                     self._notify(text, "success", 3600)
+                    self._apply_eagle_follow(was_following=was_following, just_completed=True)
+                self._sync_poll_timer()
                 self._update_controls()
             elif still and not self._crawler_running:
                 # 状态尚未反映出刚启动的任务：继续保持轮询
                 self._crawler_running = True
                 self._sync_poll_timer()
                 self._update_controls()
+            elif not self._crawler_running:
+                # just_completed 分支可能已在上面结束跟随并提示过，这里按当前真实状态避免重复 toast。
+                self._apply_eagle_follow(was_following=bool(self._eagle_follow), just_completed=False)
+                self._render_crawler_notice()
+                self._sync_poll_timer()
 
         def err(exc):
             self._poll_inflight = False
             if not self._alive():
                 return
-            if self._crawler_running:
+            if self._crawler_running or self._eagle_follow or self._eagle_grace:
                 msg = "抓取仍在进行，状态同步暂时失败（稍后自动重试）：" + _error_text(exc)
-                self._crawler_notice = (msg, "warn")
+                if self._crawler_running:
+                    self._crawler_notice = (msg, "warn")
+                else:
+                    self._crawl_status_error = _error_text(exc)
                 self._render_crawler_notice()
 
         self._async(work, ok, err)
@@ -3627,6 +5093,8 @@ class ArtistDetailDialog(QDialog):
             self._refresh_eagle_ui()
             self._render_left()
             self._notify("Eagle 文件夹关联已保存。" if new_id else "已解除 Eagle 文件夹关联。", "success", 3000)
+            # 关联变化可能让后端返回/移除 eagle_works；静默重取详情并切换画廊来源。
+            self._load_detail(quiet=True)
             self.changed.emit()
 
         def err(exc):
@@ -3669,6 +5137,7 @@ class ArtistDetailDialog(QDialog):
             self._refresh_eagle_ui()
             self._render_left()
             self._notify("已解除 Eagle 文件夹关联。", "success", 2600)
+            self._load_detail(quiet=True)
             self.changed.emit()
 
         def err(exc):

@@ -45,6 +45,11 @@ from typing import Any, Mapping, Optional
 
 import requests
 
+try:  # task-55：全站最小请求间隔
+    import crawl_policy as _crawl_policy
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawl_policy as _crawl_policy
+
 # ---------------------------------------------------------------------------
 # 常量 / 敏感词口径（与 crawler.py 一致：优先复用 importers._is_sensitive）
 # ---------------------------------------------------------------------------
@@ -60,7 +65,7 @@ _UA_MOBILE = (
 _IMAGE_MIN_BYTES = 5 * 1024
 _IMAGE_MAX_BYTES = 64 * 1024 * 1024
 _DOWNLOAD_TIMEOUT = (8, 30)
-_DOWNLOAD_WORKERS = 3
+_DOWNLOAD_WORKERS = 1  # task-55：所有爬虫下载强制单线程
 _RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 _SOURCE_BUDGET = 84.0  # 预留收尾时间，确保整个来源 ≤ 90 秒
 
@@ -315,6 +320,7 @@ def _download_one(
         response: Optional[requests.Response] = None
         tmp_path: Optional[str] = None
         try:
+            _crawl_policy.wait_for_slot(url)
             response = session.get(
                 url,
                 headers=dict(headers),
@@ -1533,6 +1539,7 @@ def crawl_weibo(
                         "X-Requested-With": "XMLHttpRequest",
                         "Cookie": cookie_header,
                     }
+                    _crawl_policy.wait_for_slot(api_url)
                     response = requests.get(
                         api_url, headers=api_headers,
                         timeout=(min(8.0, remaining), min(25.0, max(3.0, remaining))),

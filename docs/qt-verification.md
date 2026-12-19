@@ -1,18 +1,24 @@
 # Qt 原生桌面版验收报告（2026-12-19）
 
-> 报告更新时间：2026-12-19 09:05（Asia/Shanghai）；交付前补充复核：**2026-12-19 09:20**；09:34 交付校准（见 §10）；**交付后数据安全补丁复核：2026-12-19 10:07–10:09（见 §11）**；**真 Windows QPA 视频复核：2026-12-19 10:22–10:38（见 §10.4.1，视频最新口径）**；**Eagle 破图修复覆盖扩展与复核：2026-12-19 10:45–10:55（见 §10.3.1，修复最新口径；路由 fixture 与复测更新见同节末尾及 §10.7.1）**；**Qt 分类筛选/编辑、DSH 对话框、代表作位置源码核对与真实只读状态：2026-12-19 11:03–11:10；DSH 真实运行最终结果、关闭/返回口径、性能优化收尾：2026-12-19 11:16–11:38（见 §10.7.1；Lead 11:27–11:30 的“不重启”为历史阶段）**；**最终重启 PID 3036 与 32.58s 只读 dry-run、G2 修复、最终测试与交付：2026-12-19 11:38–12:05（见 §10.7.1 末尾；docs-qa 11:52–12:02 落盘；含 new-features-qa 11:56 最终审计口径）**。第 1–8 节保留 09:05 时间点、§10 保留 09:14–09:34 时间点；09:34 之后：数据安全补丁以 §11 为准，视频查看器以 §10.4.1 为准，媒体修复覆盖/耗时与路由回归以 §10.3.1 及 §10.7.1 为准，分类/DSH/代表作最新口径以 §10.7.1 为准。  
+> **Round 31 收尾 / Round 32 增补（2026-12-19 23:12 更新；当前有效，详见 §15）**：Round 31 中期之后落盘并验收：封面默认**自然宽高比瀑布流**（`MOSAIC_MAX_ROWS=3`；宽高缺失/旧数据回退六格）、**收藏夹分隔条拉伸**（252 默认 / 220–420 / ≤35% 页宽 / 双击复位 / `artists/railWidth`）、**目录颜色**（`folder.color` GET/PATCH，目录右键指定/清除；画师卡颜色入口已移除）、**详情中栏优先直读 Eagle 画廊**（`eagle_works`、相册折叠、来源切换、回退；只读媒体路由 HEAD/Range）、**大师评级 `is_master` 标记与筛选**、**960 抓取自动展开底部+上浮进度条**、**爬虫默认直传 Eagle**（不落新本地镜像；失败保留旧作品/旧图）、**全站 2.0s 限速+串行**、**X 关注资料关联链接只读 `linked_accounts`**、**代表作预览压缩**（3281 文件：3225 压缩 / 56 跳过 = not_smaller 33 + format_or_small 23；8.93GB→1.82GB，-79.68%）。**独立 QA 终版报告已落盘**：`data/logs/qa_round31.md`（2026-12-19 23:03:36，22,652 B，sha256 `176a0ecda48ad4303f934b7513ebe5bbef689fe4d995830af0d97947fe2bf277`；报告时间 23:02、证据冻结约 22:59；沿用 round31 编号，含 Round 32 收尾项；截图 `app/screenshots/qt/round31-qa/` 28 文件；独立矩阵 **586 PASS / 0 FAIL**；`docs/qt-requirements-audit.md` 17:35:46 版未同步，仍仅历史）。**Round 31 收尾结论/逐项证据以 QA 终版报告与 §15 为准**，旧 95/95 仅历史。**最终运行态（23:10 确认）**：最终后端 **PID 21800**（pythonw，23:07:43 起，加载最新 task-55 + Twitter 熔断/备用通道 + `app/importers.py` 新代码；原 1452 已停）、最终 Qt **PID 6612**（pythonw，23:08:56 由 `画师收集器.exe` 启动，Lead 截图 `app/screenshots/qt/final_desktop_live.png`，docs-qa 23:10 只读核对 health/进程；不是 QA 独立 UI 点击验收）；真实数据由用户实时写入 709→可能更多。**真实边界**：唯一真实 Eagle 写入为 Lead 22:11 前手动为「可乐米mi」绑定文件夹 `MXTL0UGKE5XPQ`（旧 154 件本地爬虫图保留）；唯一真实只读 Eagle 直读为 Lead 冒烟（砂锅鱼头 16 张缩略图/原图 HEAD 200）；21:52 用户转来 Pixiv 过度访问提醒后停止真实 Pixiv 抓取，未再由 QA/Lead 发起真实 Pixiv 抓取；真实目录颜色 PATCH/收藏夹删除/真实抓取/同步/登录未由 docs-qa 执行；真实网络登录/真实平台抓取限速链路未真验；FxTwitter 上游限流已加熔断和 Jina 兜底，但 NINE/kanine41 仍可能失败。
+>
+> **Round 31 中期草稿（历史；docs-qa 20:30 建立 §14，已被上方 Round 31 收尾版取代）**：本轮仍只针对 **Qt 原生桌面 + 本地后端/工具**。用户新增要求与在盘改动：① 主窗画师详情改为**右侧可拖动分栏**（可收起、顶部画师信息横向排布、代表作在有爬虫作品后隐藏、底部「爬虫与图片管理」可折叠）；② 查看器 **72%×78% 居中面板**、左上+右上双关闭、点击黑区关闭、左右两侧中部悬浮箭头；③ 首页卡片封面优先 `cover_works` 最多 6 张、封面大小 70–150% 滑条、多选拖动、右键重新抓取、收藏夹右键删除（内置根保护、画师迁移保留档案）、「包含子文件夹收藏」记忆、目录图标对齐；**20:19 用户修正颜色归属：不是画师卡带色，而是左侧收藏夹目录带色（`folder.color`；cate-backend 后端 20:26 已落盘，app-ui 当时落盘中）**；④ 关注列表新增「待采集 · 未入档」快捷视图与「更新预览与信息」批量入档；⑤ 960 折叠与自动展开/上浮进度条当时仍待落盘。旧正文与 §14 保留为历史阶段记录。
+>
+> 历史：本报告最早为 09:05 基线；后续按时间点追记：09:20/09:34（§10）、10:07–10:09（§11）、10:22–10:38 真 Windows QPA 视频复核（§10.4.1）、10:45–10:55 媒体修复覆盖（§10.3.1/§10.7.1）、11:03–11:38 分类/DSH/优化、11:38–12:05 重启 PID 3036 与交付、12:10–14:55（§12，round-27 QA 95/95，PID 46964/Qt 46052）、15:14–17:38（§13，Round 28：QA round-28 95/95、R10 隔离 21/21、progress 263/263，后端 PID 41160/Qt 39028；QA 终版 17:35:46 已落盘）、19:00–20:30（§14，Round 31 中期草稿）、22:30 后（§15，Round 31 收尾 / Round 32 增补）。第 1–9 节保留 09:05 时间点，§10–§14 为历史阶段；当前结论见顶部 Round 31 收尾 banner 与 §15。
 > 范围：当前交付的 Qt 5 原生桌面版（`qt_app/` + 本地后端 `app/server.py` + Chrome 关注采集插件 + 媒体修复/静态媒体）。  
 > 旧网页版证据见 [`legacy-web/`](legacy-web/)；本文只描述当前 Qt 版，旧 27 位/155 预览/85 爬虫/2 个 Eagle 夹与 `verify_following`/`final_verify` 数字均为历史，不混用。  
 > 只读基线：真实后端 `http://127.0.0.1:8788`（2026-12-19 09:04–09:06 只读快照，健康接口 PID **11312**）；动态数据随用户操作变化，本报告数字均带时间戳，不应当作固定断言。
 
-> **12:10 新一轮终版（2026-12-19 14:55 同步；当前结论见 §12.7）**：独立 QA `new-features-qa` 于 **14:45:10** 用真实只读 8788（**PID 46964**）+ 新版 Qt（**PID 46052**，14:21:07）完成 **N01–N10 + N00：95/95 PASS、0 FAIL/errors/flash**，29 张 1440×900 截图；隔离写回 17/17 PASS（仅 PATCH，真实 data 6 文件 hash 未变）；owner/Lead core 复跑 27/27，docs-qa 13:00–13:30 的模块证据保留。终版报告：[`qt-requirements-audit.md`](qt-requirements-audit.md) 顶部与 §13（14:51 落盘）。**真实写（Pixiv/外网抓取、Eagle 绑定/解绑/同步、分类保存）只走 Fake/隔离，真实 Eagle 只读 860 夹 / linked 3 未写**；R10 等边界与 N04 的 return 行为见 QA §13.6。14:18:58 重启 / 14:21 运行态：462 位、2128 件（只读时点 14:20–14:21，数据动态）；详细见 §12.2.1、§12.7。
+> **17:10 最新一轮（2026-12-19 15:14 后用户反馈；docs-qa 17:10 初稿、17:38 按 QA 17:35:46 最终报告 §14 对齐；§13 为本轮证据索引与边界）**：独立 QA round-28 于 **17:06:17** 用真实只读 8788（后端 **PID 41160**）+ 新版 Qt（**PID 39028**，16:59:11 由 exe 启动）重跑 N01–N10 + N00：**95/95 PASS、0 FAIL、0 errors、0 monitor_flash，29 张 1440×900 截图**（`data/logs/_nfqa_qt_round28_v2.stdout.log` / `_nfqa_qt_round28_v2.json`；首跑 91/4 是脚本对实时旧分类值/计数格式的假阴性，QA 修脚本重跑后通过；QA 独立的 R10 隔离真实 HTTP 写路径 **21/21 PASS**（17:22:56，8817 克隆+8818 mock Eagle；真实 10 文件 sha 未变、PID 41160 未变）与 task-39 进度/轮询 **263/263 PASS**（offscreen+Fake）；iso-e2e 另报 R10 12/12 为队友专项证据，不混为同一套）。**window-auditor task-33**：`test_qt_popup_audit.py` **182/0**，全路径探针非 Popup 顶层 Show=0（根因与修复见 §13.3）；**visual-qa task-38**：960/1440/2560 分别 **143/143、143/143、142/142**（截图 43/43/42），无 P0/P1，P2/P3 已知项见 §13.4；**iso-e2e task-34**：隔离真实 HTTP **40/40**、G 真 Qt **59/59**（12/12 非数字自动填）、I **45/45**、J **10/10**、R10 **12/12**、E **7/7**，真实库 73 文件 changed=0，1 个 P2 已修并关闭（§13.5）。**QA 最终报告** [`qt-requirements-audit.md`](qt-requirements-audit.md) **17:35:46 已落盘**（84,092 B，sha256 `893767449f4e04cbf2e66d7f9363c86ede616da950d63dad587c57977e0f2902`；顶部 + §14 最终口径，§13 为第 12 轮历史）：34 项矩阵 **通过 25 / 部分 4（R15、R19、R28、R29）/ 未通过 0 / 进行中 0 / 未验证 4（R02、R22、R25、R31）/ 不适用 1（R04）**；G/I/J/E 与 task-40/41 等为队友/owner 专项证据，QA 未独立复跑、不混写为 QA 95 项内部通过。**边界：真实写（真实 Eagle/同步/结构同步/外网抓取/真实登录/真实关注重试/真实 DSH 重跑）未由 QA 或本报告执行；R10 写仅隔离 8817/8818；真实 8788 仅只读。**
+
+> **上一轮：12:10 新一轮终版（2026-12-19 14:55 同步，见 §12.7；历史记录，已被 17:06 round-28 与 §13 取代；PID 46964/Qt 46052 不再代表当前）**：独立 QA `new-features-qa` 于 **14:45:10** 用真实只读 8788（**PID 46964**）+ 新版 Qt（**PID 46052**，14:21:07）完成 **N01–N10 + N00：95/95 PASS、0 FAIL/errors/flash**，29 张 1440×900 截图；隔离写回 17/17 PASS（仅 PATCH，真实 data 6 文件 hash 未变）；owner/Lead core 复跑 27/27，docs-qa 13:00–13:30 的模块证据保留。终版报告：[`qt-requirements-audit.md`](qt-requirements-audit.md) 顶部与 §13（14:51 落盘）。**真实写（Pixiv/外网抓取、Eagle 绑定/解绑/同步、分类保存）只走 Fake/隔离，真实 Eagle 只读 860 夹 / linked 3 未写**；R10 等边界与 N04 的 return 行为见 QA §13.6。14:18:58 重启 / 14:21 运行态：462 位、2128 件（只读时点 14:20–14:21，数据动态）；详细见 §12.2.1、§12.7。
 
 ## 1. 结论（摘要）
 
 - Qt 原生外壳与业务页已取代旧 WebView 页面；`画师收集器.exe`（54,272 字节，SHA-256 `bb2023c6…e228`，`--debug` 兼容）启动 `app/desktop.py` 并拉起/保持后端，`--check` 冒烟通过（详见 [`launcher/README.md`](../launcher/README.md)）。
 - 主界面 5 个页面在真实只读库上做 1440×900 全页审计（`tools/qt_ui_audit.py`，**09:05:53 生成**）：**5 页、158 个按钮、0 个审计错误**，3 个只读交互成功（详见 §3）。09:05 首轮仍有 14 项 `warn-low` 对比度告警（3.21–3.67，非阻断，列于 §3.3/§6，为历史快照）；后续经 09:17 的 2 项降至 **Lead 09:22 最终复跑 167 按钮 / 0 low / 0 errors**（详见 §10.1）。
 - 关注列表/设置插件卡：following-frontend 的 offscreen **FakeApi** 证据 **85/85 通过**（无网络、无真实 data 写，§4）；它是 UI 契约/交互证据，不能替代真实 Chrome 登录采集或真实写入冒烟。
-- Qt 详情/查看器：`tools/test_qt_artist_dialog.py` 由 docs-qa **09:05:53 独立重跑：`ALL QT ARTIST DIALOG MOCK CHECKS PASSED: 281`，exit 0**（offscreen + 内存 FakeApi，无网络/真实写；§5）。Lead 在 08:57 的 Qt 界面验收为 59/59、外壳 5/5，属于较早版本；当前以本轮更新后的脚本结果和证据文件为准。
+- Qt 详情/查看器：`tools/test_qt_artist_dialog.py` 由 docs-qa **09:05:53 独立重跑：`ALL QT ARTIST DIALOG MOCK CHECKS PASSED: 281`，exit 0**（offscreen + 内存 FakeApi，无网络/真实写；§5）。Lead 在 08:57 的 Qt 界面验收为 59/59、外壳 5/5，属于较早版本；该时点记录以本节证据文件为准，后续阶段见 §10–§13 与 QA 最终报告 §14。
 - 媒体修复与媒体静态 Range：docs-qa 独立重跑 `tools/test_media_repair.py` → **9/9 OK**（08:54）；`tools/test_media_routes.py` → **310/310 PASS**（09:05，隔离端口 8806；覆盖 `POST /api/eagle/repair-images` 与 `/media/**` Range/206/416）。详见 [`media-repair.md`](media-repair.md)。
 - **交付前变更（09:17–09:27，详见 §10）**：首轮 09:05 报告后，Qt 设置页已补「浏览器登录/取消登录」入口（fake API 验证，真实账号登录未自动化）；Eagle 页已补「检测并修复图片」（dry-run 先检测，确认后才修复）；viewer-dev 已收尾 `.webm/.mp4` 查看器（默认原生路径已接好，本机 Qt5 DirectShow 解码受限，**原生实播未验证**；**ffmpeg→GIF 备用解码实测 19/19**，静态回归 **59/59**，详见 §10.4）；真实 `check_data` 已由 Lead 修复为 **ALL OK**，审计最终 **0 low**。真实平台账号登录、Chrome 关注页真实采集、真实 Eagle 写入/真实外网修复仍不在自动化覆盖内。
 
@@ -263,7 +269,7 @@ python -X utf8 tools\pack_extension.py --check                  # 扩展 zip 校
 - **关闭/返回口径（G5，Lead 11:12 澄清）**：用户 m13482/m14238 所指的是**详情抽屉右上 X 改为左上 `←退出/←返回画师列表`，且不随滚动消失**。Qt `qt_app/widgets/artist_dialog.py` 的 `dtTopBar` 固定在左上显示「← 返回画师列表」（点击返回画师列表、Esc/关闭详情）；主窗口使用系统标题栏右上角关闭按钮，**不要求主窗口 frameless**。旧网页抽屉“右上 X”不适用于 Qt。
 - **源码仓库范围（Lead 11:12）**：GitHub 私有仓库仅含源码；`data/`、`app/screenshots/`、`tools/_probe/`、`tools/_` 私有证据与日志不随仓库，本地验收证据保留在对应路径。
 - **文档同步范围**：`README.md` 顶部更新/最新源码核对/DSH 最终结果/仓库说明、§4.1 三栏+分类筛选+DSH+G5、§4.6 限制、§6 API、§9 审计与缺口已同步；`docs/qt-verification.md` 顶部、§8、§10.3.1、本节、§11.5；`docs/media-repair.md` 已同步路由复测 310/310、优化后真实直接只读 24.21s（docs-qa 独立）、70 tests OK、310/310 与 Qt 超时更新；最终 11:31 定稿同步：README 顶部最终交付状态/§4.1/§8 在线快照/§10 测试与截图/§11 限制、本文顶部/§1/§8/§10.3.1/§10.7.1、docs/media-repair.md 顶部与 §1.1 均改为“不重启 8788、在线 PID 21800、在盘代码含优化、22–24s 新代码实测、113.9s 历史”；owner 最终套件数字已写入。未改功能代码、new-features-qa 报告、真实 data/Eagle。
-- **最终重启、G2 与最终测试（Lead 11:42–11:49；docs-qa 11:43 只读核对、11:52–11:56 落盘）**：11:38:46 Lead 完成最终重启，真实 8788 当前 **PID 3036**；health ok（当时 462 位/2056 件）；Lead 11:39:41 只读 `POST /api/eagle/repair-images {"dry_run":true}` → **HTTP 200、32.58s**，checked/healthy 2228/2228、broken/would_repair/repaired/failed 0、items=[]（`data/logs/server_final_dryrun.json`），并发优化已在最终重启后生效。11:42:06 `画师收集器.exe` 启动新 Qt 窗口（当时 pythonw PID 14348，desktop.log reuse backend pid=3036）；用户已于 11:46:05 正常关闭该窗口（rc=0）；最终窗口 PID 以 Lead 交付说明为准。**G2 修复**：`qt_app/pages/artists_page.py` 11:44:06 `_apply_dsh_snapshot`（:1167–1169）修正首次打开已完成 run 的误 toast/静默刷新；`tools/test_qt_dsh_page_poll.py` PASS（`app/screenshots/qt/subcats/dsh_fresh_page.log`）；Lead 11:47:33 只读重拍 `app/screenshots/qt/taxonomy/artists_page_real_1440.png` 已无底部绿色误报 toast，MUTATIONS []、ERRORS 0。最终测试在最终代码复跑：`test_qt_taxonomy.py` **270/270**（links28+detail111+classify94+page37；`tools/_task17_final_taxonomy.log` 11:47 更新，exit 0）、`test_qt_artist_dialog.py` **287/287**（`tools/_task17_final_artist_dialog.log` 11:39:57/11:40:03）、`test_qt_category_filter.py` **151 pass/0 fail**（1.42s；`app/screenshots/qt/subcats/test_qt_category_filter.log`）。**文档定稿（11:54–11:56）**：README 顶部更新为 11:54、最终交付状态整段重写（PID3036/32.58s/G2/最终测试）、§8 新增交付时在线快照并把 11:24/PID21800 标为重启前历史、加架构文档索引与 `docs/architecture.md` 解释、停止脚本路径校正为根 `stop.ps1`；新增 `docs/architecture.md`（202 行/12,424 字符，链接自检无坏链）；docs/media-repair.md §1.1 顶部/定稿/边界/路由现状同步为最终重启后口径；README 已记录 `docs/architecture.md` 与 `tools/test_qt_category_filter.py`、`tools/test_qt_dsh_page_poll.py`，Git 跟踪以 `git ls-files`=132+新增文件为准。**旧 11:24 快照、PID 21800/35060 与“未重启验证”仅是重启前历史；后续状态以 Lead 交付说明和实时 API 为准。**
+- **最终重启、G2 与最终测试（Lead 11:42–11:49；docs-qa 11:43 只读核对、11:52–11:56 落盘）**：11:38:46 Lead 完成最终重启，真实 8788 当时为 **PID 3036**（14:18:58 已重启为 PID 46964）；health ok（当时 462 位/2056 件）；Lead 11:39:41 只读 `POST /api/eagle/repair-images {"dry_run":true}` → **HTTP 200、32.58s**，checked/healthy 2228/2228、broken/would_repair/repaired/failed 0、items=[]（`data/logs/server_final_dryrun.json`），并发优化已在最终重启后生效。11:42:06 `画师收集器.exe` 启动新 Qt 窗口（当时 pythonw PID 14348，desktop.log reuse backend pid=3036）；用户已于 11:46:05 正常关闭该窗口（rc=0）；最终窗口 PID 以 Lead 交付说明为准。**G2 修复**：`qt_app/pages/artists_page.py` 11:44:06 `_apply_dsh_snapshot`（:1167–1169）修正首次打开已完成 run 的误 toast/静默刷新；`tools/test_qt_dsh_page_poll.py` PASS（`app/screenshots/qt/subcats/dsh_fresh_page.log`）；Lead 11:47:33 只读重拍 `app/screenshots/qt/taxonomy/artists_page_real_1440.png` 已无底部绿色误报 toast，MUTATIONS []、ERRORS 0。最终测试在最终代码复跑：`test_qt_taxonomy.py` **270/270**（links28+detail111+classify94+page37；`tools/_task17_final_taxonomy.log` 11:47 更新，exit 0）、`test_qt_artist_dialog.py` **287/287**（`tools/_task17_final_artist_dialog.log` 11:39:57/11:40:03）、`test_qt_category_filter.py` **151 pass/0 fail**（1.42s；`app/screenshots/qt/subcats/test_qt_category_filter.log`）。**文档定稿（11:54–11:56）**：README 顶部更新为 11:54、最终交付状态整段重写（PID3036/32.58s/G2/最终测试）、§8 新增交付时在线快照并把 11:24/PID21800 标为重启前历史、加架构文档索引与 `docs/architecture.md` 解释、停止脚本路径校正为根 `stop.ps1`；新增 `docs/architecture.md`（202 行/12,424 字符，链接自检无坏链）；docs/media-repair.md §1.1 顶部/定稿/边界/路由现状同步为最终重启后口径；README 已记录 `docs/architecture.md` 与 `tools/test_qt_category_filter.py`、`tools/test_qt_dsh_page_poll.py`，Git 跟踪以 `git ls-files`=132+新增文件为准。**旧 11:24 快照、PID 21800/35060 与“未重启验证”仅是重启前历史；后续状态以 Lead 交付说明和实时 API 为准。**
 
 ## 11. 交付后数据安全补丁（2026-12-19 10:00 前后）
 
@@ -331,17 +337,19 @@ python -X utf8 -m unittest tools.test_fetch_preserves_existing_media tools.test_
 - **文档更新范围**：README 顶部/新增「交付后数据安全补丁（2026-12-19 10:00 前后）」小节、§10 命令/最新复核项、§11 边界；本文顶部/§1/§8/§9/§10.7/§11。没有改 `docs/qt-requirements-audit.md`（new-features-qa 所有），没有修改功能代码或真实 data/Eagle。后续通知中，真实视频已并入 §10.4.1，Eagle 修复覆盖已并入 §10.3.1；Qt 分类筛选/编辑、DSH、代表作已按 11:01–11:05 最新源码在 §10.7.1 校准（README 旧“Qt 不提供分类/DSH”限制已更新；new-features-qa 10:57 报告/10:53 快照早于这些变更，动态边界见 §10.7.1）；Eagle 路由 fixture 复测 310/310 与真实只读 dry-run 113.9s 见 §10.7.1。
 
 
-## 12. 12:10 新一轮（用户 10 项体验补齐 + 单窗口内嵌）— QA 终版通过（2026-12-19 14:45；§12.1–§12.6 为 14:25 阶段记录）
+## 12. 12:10 新一轮（用户 10 项体验补齐 + 单窗口内嵌）— QA 终版通过（2026-12-19 14:45；§12.1–§12.6 为 14:25 阶段记录）（上一轮，14:55 终版；历史，最新见 §13）
 
-> **终版结论（14:55 同步，当前）**：QA 14:45:10 `data/logs/_nfqa_qt_round26.json` **95/95 PASS**（0 fail/errors/flash、29 张 1440×900），隔离 17/17（`_nfqa_qt_round26_backend_iso.json`）、owner core 27/27（`_nfqa_qt_verify_owner_real.log`）、真实 data guard 前后 SHA 未变；详见 §12.7 与 [`qt-requirements-audit.md`](qt-requirements-audit.md) §13。**以下为 14:25 阶段文字（历史）**：当时报告尚在编写、未终验；其中“待 QA/尚未落盘/不写全项已验收”的时点用语已被本终版结论取代，不再作为当前状态。
+> **上一轮终版结论（14:55 同步；历史，当前见顶部与 §13）**：QA 14:45:10 `data/logs/_nfqa_qt_round26.json` **95/95 PASS**（0 fail/errors/flash、29 张 1440×900），隔离 17/17（`_nfqa_qt_round26_backend_iso.json`）、owner core 27/27（`_nfqa_qt_verify_owner_real.log`）、真实 data guard 前后 SHA 未变；详见 §12.7 与 [`qt-requirements-audit.md`](qt-requirements-audit.md) §13。**以下为 14:25 阶段文字（历史）**：当时报告尚在编写、未终验；其中“待 QA/尚未落盘/不写全项已验收”的时点用语已被本终版结论取代，不再作为当前状态。
 >
-> 状态：**docs-qa 收尾阶段记录（不是最终验收结论）**。Lead 14:20–14:23 定稿：**8788 已于 14:18:58 重启为 PID 46964**，新版 Qt **PID 46052（14:21:07）**，用户仍在使用；new-features-qa（task-31）正在用重启后的真实服务重跑最终独立 N01–N10 全量矩阵（截至 14:25 报告尚未落盘，预计 15:00 前）。owner 证据：cate-frontend（task-26）14:19 收尾——新轮 **205 PASS / 0 FAIL**、旧 artist_dialog **287/287**、旧 taxonomy **270/270**、真实只读 smoke **47/0（0 mutations、28 GET）**；viewer-dev、app-ui、crawl-media 已给最终口径；cate-backend 14:08 追加 PATCH manual 标记/ArtStation 修复（Lead 口径 10 tests OK；日志线索 18 OK/8 OK），**待 QA 复测确认**；crawl-media 已修 ArtStation 两解析器；Lead 14:23 还在复跑最终套件（`data/logs/_lead_final_*.log`）。最终结论以 new-features-qa 的 [`docs/qt-requirements-audit.md`](qt-requirements-audit.md) 终版矩阵、完整 `tools/verify_new_round_qt.py` 报告与 QA 最终真机/写路径结果为准；本节只记录截至 14:25 可核对 owner/Lead/docs-qa 证据，不把 owner 测试或“部分项 27/27”写成全项验收通过。
+> 状态（14:25 阶段文字，历史）：**docs-qa 收尾阶段记录**。Lead 14:20–14:23 定稿：**8788 已于 14:18:58 重启为 PID 46964**，新版 Qt **PID 46052（14:21:07）**，用户仍在使用；new-features-qa（task-31）正在用重启后的真实服务重跑最终独立 N01–N10 全量矩阵（截至 14:25 报告尚未落盘，预计 15:00 前）。owner 证据：cate-frontend（task-26）14:19 收尾——新轮 **205 PASS / 0 FAIL**、旧 artist_dialog **287/287**、旧 taxonomy **270/270**、真实只读 smoke **47/0（0 mutations、28 GET）**；viewer-dev、app-ui、crawl-media 已给最终口径；cate-backend 14:08 追加 PATCH manual 标记/ArtStation 修复（Lead 口径 10 tests OK；日志线索 18 OK/8 OK），**待 QA 复测确认**；crawl-media 已修 ArtStation 两解析器；Lead 14:23 还在复跑最终套件（`data/logs/_lead_final_*.log`）。最终结论以 new-features-qa 的 [`docs/qt-requirements-audit.md`](qt-requirements-audit.md) 终版矩阵、完整 `tools/verify_new_round_qt.py` 报告与 QA 最终真机/写路径结果为准；本节只记录截至 14:25 可核对 owner/Lead/docs-qa 证据，不把 owner 测试或“部分项 27/27”写成全项验收通过。
 >
-> 上一轮（09:00–12:05、task-12/22）的只读/重启/数据合规/DSH/Eagle 记录见 §1–§11；README 顶部“12:10 新一轮”表是本节摘要。docs-qa 本轮只读访问 health/stats/categories/folders/eagle/folders/following/crawler/status/crawler-auth/classify/status，不写真实 data/Eagle，不触发真实分类、抓取、修复或文件夹写操作。**14:18:58 真实后端已重启为 PID 46964、新版 Qt 为 PID 46052（14:21:07）；docs-qa 14:20:45–14:21:29 只读快照列于 §12.2.1。上述“待终版”为 14:25 阶段记录；14:45:10 QA 终版 95/95 已落盘，当前结论见 §12.7。**
+> 上一轮（09:00–12:05、task-12/22）的只读/重启/数据合规/DSH/Eagle 记录见 §1–§11；README 顶部“12:10 新一轮”表是本节摘要。docs-qa 本轮只读访问 health/stats/categories/folders/eagle/folders/following/crawler/status/crawler-auth/classify/status，不写真实 data/Eagle，不触发真实分类、抓取、修复或文件夹写操作。**14:18:58 真实后端已重启为 PID 46964、新版 Qt 为 PID 46052（14:21:07）；docs-qa 14:20:45–14:21:29 只读快照列于 §12.2.1。上述“待终版”为 14:25 阶段记录；14:45:10 QA 终版 95/95 已落盘，当时结论见 §12.7；当前结论见顶部与 §13。**
 
 ### 12.1 范围与状态（14:25 阶段记录；**终版 95/95 结论见 §12.7**）
 
-| 编号/用户要求 | 当前实现/口径（仅已核对落盘源码或最终 owner 口径） | docs-qa 独立证据 / 当前状态 |
+> 注：下表“当前实现/当前状态”及行内“待 QA/待终版”等均为 **14:25 阶段历史**；终版 95/95、未单列项与真实写边界以 §12.7 与 [qt-requirements-audit.md](qt-requirements-audit.md) §13 为准。
+
+| 编号/用户要求 | 14:25 阶段实现/口径（仅已核对落盘源码或最终 owner 口径；历史） | docs-qa 独立证据 / 14:25 阶段状态（历史；以 §12.7 终版为准） |
 | --- | --- | --- |
 | A 单窗口 overlay 栈 | `qt_app/shell.py`（12:53:43）`open_embedded`/`overlayHost` 逻辑栈；详情/查看器 `fill=True`，分类 `fill=False` 居中；`_closed` 防迟到回调。app-ui 13:21 最终：真实 MainWindow 只读打开 DSH 分类，720×620 `parent=overlayHost`、`isWindow=False`/`isModal=False`、栈长度 1、无新增顶层；Esc 清 `_dsh_dialog`/栈 0/host 隐藏/仍回档案页，再次打开和再 Esc 正常；独立 `exec_()` 兼容保留。 | Lead 的真主窗全栈最终 QA 结果仍待矩阵；app-ui 分类内嵌实测见下；docs-qa 未独立做真机全栈/所有弹层。 |
 | B 查看器可见上一张/下一张 | `qt_app/widgets/image_viewer.py`（12:51:19）`ImageViewerDialog(shell, items, index=0, embedded=False, parent=None)`；`viewerPrev`/`viewerNext` 在底部「鸟瞰图」caption 行最右，`‹ 上一张`/`下一张 ›`，34px 高、最小宽 92px、不遮图/关闭钮；首项 prev 禁用、末项 next 禁用、单项/空两者禁用、不回绕；禁用后焦点回媒体区；embedded `hide()` 不销毁（只 ×/Esc/`close_viewer` 等幂等 `_shutdown` 才发 `closed` 一次）；`exec_()` 在 embedded 抛 RuntimeError 兼容旧调用。 | docs-qa 13:10:57 独立 `QT_QPA_PLATFORM=offscreen python -X utf8 tools/test_qt_image_viewer_embed.py` → **61/61 PASS, errors=0, rc=0**（`tools/_docsqa_task27_viewer_embed.log`；结果 `tools/_probe/qt_viewer/embed/results.json`）。owner 旧静态 59/59、旧视频 22/22（真 Windows QPA）、真 MainWindow 集成 offscreen/windows 各 12/12；截图 `app/screenshots/qt/viewer_embedded_1440.png`（299,965B，sha256 `a797c3c423…`，13:15:36 重拍）、`viewer_embedded_960.png`（396,613B，sha256 `ccf990546e…`，13:15:38；FakeShell overlay host，960 非整窗）。完整 `tools/_probe/qt_viewer/round27/report.md`。**真整窗观感/完整矩阵仍待 QA**。 |
@@ -354,7 +362,7 @@ python -X utf8 -m unittest tools.test_fetch_preserves_existing_media tools.test_
 | I 侧栏 Eagle 式子文件夹创建 | `folder_rail.py`（12:51:02）+ `artists_page.py`（12:54:20）；`MAX_FOLDER_DEPTH=3`（后端 root depth=1，UI 显示深度=后端 depth−1）。根级（第 1 层）「＋」在侧栏「浏览」标题右端；可建下级的第 1、2 层行右侧有 22×22「＋」（常态/悬停可见，不藏 hover）；第 3 层最深无 ＋、后端也 400。新建成功后父级自动展开并显示新夹（列表/grid 更新）；**未实现自动选中或滚动到新夹**（任务未要求），右键新建/重命名/删除/拖拽/移出保留。 | `tools/test_qt_folder_tree_new_round.py`（12:59:46）：owner 13:21 最终 **45/0**（rail 25 + artists page 20）；docs-qa 13:00 独立复跑 **45 pass / 0 fail，rc=0**（`tools/_docsqa_task28_folder_tree.log`）。截图 `app/screenshots/qt/task28/folder_rail_child_add_buttons.png`、`folder_rail_after_create.png`、`artists_page_folder_add_1440.png`（13:20:36 重拍）。真实只读 462 位/2 已爬取命中来自 app-ui；真实 create/rename/delete 未点。 |
 | J Pixiv 多图帖抓全 | `app/crawler.py`（12:59:17）：`_pixiv_detail` 读 `pageCount`（上限 200）逐页候选；多页 `key=pixiv_<id>_p<0基>`、`work_id=<id>_p<页码>`、`media_index` 1 基；单页仍旧键；逐页并发下载，单页失败只记错误并 `partial=True`，cleanup 保留全部 works 引用；`safe_mode=True` 整帖排除 R18，`limit` 按插帖数（多图帖不拆成多个名额）；ugoira zip 不展开。 | crawl-media 13:01 定稿；docs-qa 13:00 独立 `tools/test_pixiv_multiimage.py` → **18 OK**（`tools/_docsqa_task29_pixiv_multiimage.log`）；全量渲染 mock 45/45 属 owner 证据；**未真实登录 Pixiv 冒烟**，真实多图抓取未验证。详见 `docs/architecture.md` §9.2。 |
 | K 后端合同回归 | cate-backend 13:28 最终：ApiError JSON `{ok:false,error:"<code>",message:"<中文>"}`；PUT 返回 501 HTML（server 仅实现 GET/POST/PATCH/DELETE）。逐平台抓取：`POST /api/crawler` 带 `platform` 时按该平台 source count 判 entry；count=0 且无 errors → `status:"empty"`（如“未找到 Pixiv 作品”）；全队列无作品也 `empty` 而非 error；`only_platform` 的 count 仍是作品总数；手动 `/api/crawler/run` 支持 `{artist_id,platform,sync_eagle:false}`。`eagle-folder` 的 `[]` 请求体实际返回 400 `invalid_json`（不是 invalid_body）；`folder_id:""` 本地解绑不触网；`folder_id` 非 str/null → `invalid_folder_id`；删除正在抓取的画师 409 `crawler_busy`。 | docs-qa 13:29–13:30 独立：`test_new_round_backend.py -v` **8/8 OK（17.833s）**、`test_dsh_classify.py -v` **18/18 OK（35.685s）**，日志 `tools/_docsqa_task30_backend.log`、`tools/_docsqa_task30_dsh_classify.log`；cate-backend 自己复跑同为 8 tests 17.952s OK / 18 tests 35.426s OK。真实 data 前后哈希一致由 owner 测试断言；没有真实 DSH/外网/真实 Eagle 写。**其他 10 项真机合同仍待 QA 最终矩阵**。 |
-| L 回归与旧 Web 对照 | 旧 web `app/static/app.js` 仅历史参考，不加载；对照表见 `docs/architecture.md` §14.1 与 `docs/manual-test.md` L。 | 旧 `verify_new_requirements.py` 204/204、`verify_following.py` 1218/1218 等绑定老 Qt/web 旧界面与旧数据，**不能**用于本轮真实验收；本轮以新 QA 报告为准。 |
+| L 回归与旧 Web 对照 | 旧 web `app/static/app.js` 仅历史参考，不加载；旧 Web 行为参考见 `docs/legacy-web/README.md` 与 `docs/manual-test.md` L；本轮落点见本文 §12.1。 | 旧 `verify_new_requirements.py` 204/204、`verify_following.py` 1218/1218 等绑定老 Qt/web 旧界面与旧数据，**不能**用于本轮真实验收；本轮以新 QA 报告为准。 |
 
 
 > **14:18:58 重启后的最终运行态与边界**：Lead 14:20–14:23 定稿：后端 **PID 46964**，新版 Qt **PID 46052（14:21:07）**，旧 42396 已关闭；用户仍在使用（live desktop `app/screenshots/qt/final/desktop_live_1422.png`，4 列/侧栏 5 根/关注 218/爬虫 2 为 14:21 时点动态值）。QA 正在用 PID 46964 重跑最终 N01–N10 全量矩阵（包含 ArtStation `/artists/zoe`、manual 保护、逐平台、多图；预计 15:00 前落盘）。因此 A/C/D/E/G 及 F 的 PATCH manual 复测、「真实写路径」审计仍以 QA 终版为准；owner 205/0、旧 287/270、smoke 47/0、cate-backend 10 tests/389 夹具等是阶段证据，不替代终版矩阵。已知限制：真实 Eagle 860 夹中旧绑定 `MXQEVO0194MDQ` 不在列表 → UI fallback；真实保存/回滚写路径审计按部分/未验证记录；Pixiv 多图/逐平台抓取无 docs-qa 真实登录冒烟。
@@ -386,7 +394,7 @@ python -X utf8 -m unittest tools.test_fetch_preserves_existing_media tools.test_
 | 文件夹/Eagle | `/api/folders`：5 个（画师、穿搭、Coser、游戏/资讯、萝莉）；`/api/eagle/folders`：total 860 / linked_count 3 / root `MXTHW8G7OPUXW`、root_exists true、root_name 画师收集器。 |
 | 运行态视觉证据 | Lead 14:21 `app/screenshots/qt/final/desktop_live_1422.png`（用户仍在使用；4 列 / 侧栏 5 根 / 顶部关注 218 / 爬虫 2 / DSH 97；这些是 14:21 的实时显示，不作为固定计数）。docs-qa 只读 API，未发写请求。 |
 
-### 12.3 owner 最终/阶段性证据与截图（供 QA 核对；docs-qa 未冒充执行）
+### 12.3 owner 最终/阶段性证据与截图（14:25 阶段汇编，历史；终版见 §12.7）
 
 - **viewer-dev（m04905）**：`ImageViewerDialog` 源/测试/截图见 §12.1 B；owner 独立运行：embed 61/61 errors=0（13:00）、旧静态 59/59 errors=0、旧视频 22/22 errors=0（真 Windows QPA 13:04:11，`tools/_probe/qt_viewer/round27/video.log`，stderr 为预期 DirectShow 提示）、真 MainWindow 集成 offscreen/windows 各 12/12 errors=0（13:07，`tools/_probe/qt_viewer/round27/shell_integration_*.log` 与 `shell_integration_results_*.json`；8788 只读）。截图 13:15 重拍后实际大小与 hash 以 §12.1 为准；旧 13:11 消息中的 317,513B/413,530B 被 13:15 版本取代，不引用旧值。
 - **app-ui（m04978，13:21 收尾）**：最终文件 `category_filter.py` 12:40:17、`folder_rail.py` 12:51:02、`artists_page.py` 12:54:20、`test_qt_category_filter.py` 13:06:45、`test_qt_classify_embed.py` 12:51:55、`test_qt_folder_tree_new_round.py` 12:59:46；`py_compile` 三源码均 OK。最终测试：category_filter 238/0、folder_tree 45/0、classify_embed 41/0；联动回归 artist_dialog 287、taxonomy 270、dsh_page_poll PASS、image_viewer_embed 61/61、eagle_repair_fake 118/0（owner 口径，未全部由 docs-qa 复跑）。真实只读：新后端 PID 3036，查询 health/artists/categories/classify/status；未运行分类、未写 data/Eagle；旧 manual 的“有目标/有作品/成功记录”口径与“0/1/2级”层级描述由 §12.1 替换。截图路径见 §12.1 H/I 与 `app/screenshots/qt/task28/task28_real_dsh_embedded_1440.png`、`task28_real_after_dsh_closed_1440.png`；另 `app/screenshots/qt/task28/task28_real_artists_1440.png`、`task28_real_crawled_on_1440.png`。
@@ -401,27 +409,29 @@ python -X utf8 -m unittest tools.test_fetch_preserves_existing_media tools.test_
 
 ### 12.4 旧网页参考 vs 新一轮（摘要）
 
-旧 `app/static/app.js` 仅作行为参考（不再随 Qt 主界面加载）：旧 web 已有“作品查看器”及 `openLightbox`（约 `app/static/app.js:4020-4300`）、旧详情平台行/抓取入口（约 :3378-3434）、旧 Eagle 下拉与搜索（约 :4594-4694）、旧标签/分类编辑（约 :3057-3078）；但旧 web 是独立 DOM/浮层，没有 Qt `overlayHost` 逻辑栈、没有单窗口真 `QWidget` 生命周期约束，也没有本轮 `crawler_count>0` 已爬取口径、3 层文件夹＋/自动展开、逐平台抓取 `platform` 参数和多图帖逐页键。本轮逐项保留旧行为，同时用 `ImageViewerDialog(embedded=True)`、单一 `sub_tags` 自由集合、DSH 手工保护、Eagle 搜索选择器、Pixiv ID 自动填等实现，详见 `docs/architecture.md` §14.1 对照表。旧 `verify_*` 不能跑当前 Qt 真实库。
+旧 `app/static/app.js` 仅作行为参考（不再随 Qt 主界面加载）：旧 web 已有“作品查看器”及 `openLightbox`（约 `app/static/app.js:4020-4300`）、旧详情平台行/抓取入口（约 :3378-3434）、旧 Eagle 下拉与搜索（约 :4594-4694）、旧标签/分类编辑（约 :3057-3078）；但旧 web 是独立 DOM/浮层，没有 Qt `overlayHost` 逻辑栈、没有单窗口真 `QWidget` 生命周期约束，也没有本轮 `crawler_count>0` 已爬取口径、3 层文件夹＋/自动展开、逐平台抓取 `platform` 参数和多图帖逐页键。本轮逐项保留旧行为，同时用 `ImageViewerDialog(embedded=True)`、单一 `sub_tags` 自由集合、DSH 手工保护、Eagle 搜索选择器、Pixiv ID 自动填等实现，旧 Web 行为参考见 `docs/legacy-web/README.md` 与 `docs/manual-test.md` L（14:55 终版精简后架构文档不再含 §14.1）；旧 `verify_*` 不能跑当前 Qt 真实库。
 
-### 12.5 未覆盖 / 已知限制
+### 12.5 未覆盖 / 已知限制（14:25 阶段记录，历史；终版边界见 §12.7 与 QA §13.6）
+
+> 以下为 14:25 阶段文字（历史）；其中“待 QA 复测/终版待落盘/manual-test 待验收”等时点状态已被 §12.7 终版取代，真实写/Eagle 写/Pixiv 多图等未单列边界仍保留。
 
 1. **最终真机/写路径以 QA 报告为准**：docs-qa 只独立跑了 §12.2 的 13:00–13:30 模块测试；owner 新轮 205/0、旧 287/270、只读 smoke 47/0、cate-backend 10 tests/389 与 Lead 14:23–14:24 的最终套件日志均为 owner/Lead 阶段证据，不等于 QA 终版验收。new-features-qa 正用 PID 46964 跑 `tools/_nfqa_qt_round26.stdout.log` 独立 N01–N10（14:27 进行中，中途断点不当作终版）；截至 14:25 `docs/qt-requirements-audit.md` 终版仍未落盘，不能写“全项已验收”。
 2. **测试时点/数据动态**：§12.2 对应 12:40–13:30 在盘版本；owner 证据 14:05–14:16、Lead 最终套件日志 14:23–14:24、docs-qa 只读采样 14:20:45–14:21:29（PID 46964，462 位/2128 件；following 679/new 218/archived 461/failed 87；Eagle 860/linked 3）。真实数据与用户桌面仍会被用户操作；最终结论以 QA 终版日志/矩阵为准，不把本节表当永久基线。
 3. **真实外网/平台会话**：Pixiv 多图、逐平台抓取、Eagle 真实写入均未由 docs-qa 做真实登录/写操作；默认安全规则仍是不在共享真实 8788 点写路径。小红书关注仍仅提示跳过；Gelbooru 无关注列表（旧手册已说明）。
 4. **层级/便捷性边界**：文件夹仅 3 层；新夹创建后不自动选中/滚动；第 3 层不显示 ＋；真实只读 462 位/2 位已爬取仅为 13:19 左右时点，不能写死为稳定断言。
 5. **视频/旧文件**：旧视频 Qt 原生边界与失败提示沿用 §10.4.1；本轮新查看器上下张不替代旧视频兼容限制；旧 task-20 截图 sha 未变但其中主窗/层叠布局不应当作本轮终态。
-6. **文档同步**：`docs/qt-requirements-audit.md` 由 new-features-qa 主写，docs-qa 未修改；截至 14:25 仍是 12:02 版（45,681 B），终版待 QA 落盘。本节于 14:25 做收尾阶段同步：写入 14:18:58 PID 46964 / 14:21:07 Qt PID 46052、§12.2.1 只读快照、cate-frontend 最终证据（新轮 205/0、旧 287/270、只读 smoke 47/0、0 mutations）与 cate-backend manual/ArtStation 修复线索、Lead final 套件日志；QA 终版矩阵落盘后再对照回填 §12.1/§12.5 与结论。`docs/manual-test.md` 记录表仍为待验收，供人工/QA 签核。
+6. **文档同步**：`docs/qt-requirements-audit.md` 由 new-features-qa 主写，docs-qa 未修改；截至 14:25 仍是 12:02 版（45,681 B），终版待 QA 落盘。本节于 14:25 做收尾阶段同步：写入 14:18:58 PID 46964 / 14:21:07 Qt PID 46052、§12.2.1 只读快照、cate-frontend 最终证据（新轮 205/0、旧 287/270、只读 smoke 47/0、0 mutations）与 cate-backend manual/ArtStation 修复线索、Lead final 套件日志；QA 终版矩阵落盘后再对照回填 §12.1/§12.5 与结论。`docs/manual-test.md` 记录表当时仍为待验收，供人工/QA 签核（历史；14:55 已回填 §4/§8，见 §12.7）。
 7. **最终重启/PID（14:18:58 已发生）**：旧 PID 3036（11:38 重启）已被 **PID 46964（14:18:58 重启）**取代；新版 Qt **PID 46052（14:21:07）**，旧 42396 已关闭且用户仍在使用。docs-qa 14:20:45–14:21:29 只读 health 返回 PID 46964、462 位、stats 2128 件；因此“14:16 仍 PID 3036/未重启”只保留为历史。**QA 独立 N01–N10 终版矩阵/报告截至 14:25 仍未落盘；不把本阶段记录写成全项通过，最终以 QA 终版为准。**
 
 ### 12.6 本轮 docs-qa 改动文件（截至 14:25）
 
 - `README.md`：顶部 12:10 新一轮摘要块（用户 10 项对照表、证据/边界）、§4 新查看器/分类/代表作/旧 web 说明、索引与仓库说明；13:31 后于 14:11 阶段同步 C/D/E/G 的 owner 新轮 205/0、旧 287/270 证据与 QA 待最终边界；§8/§10 等上一轮最终记录保留。
-- `docs/architecture.md`：新增 §5.1 单窗口 overlay 栈、§9.2 Pixiv 多图逐页、§14.1 旧 Web 对照/本轮落点、§14.2 文档与验收边界；修正查看器按钮位置为底部 caption 行最右。
+- `docs/architecture.md`：新增 §5.1 单窗口 overlay 栈、§9.2 Pixiv 多图逐页、§14.1 旧 Web 对照/本轮落点、§14.2 文档与验收边界；修正查看器按钮位置为底部 caption 行最右。（14:25 阶段记录；14:55 终版精简后现为 §13 边界 + §14 文档索引，不再含 §14.1/§14.2，旧 Web 参考见 `docs/legacy-web/README.md`。）
 - `docs/manual-test.md`：12:35 新建十项+单窗口手工验收清单；13:24 按 app-ui 最终口径校准 A 的内嵌分类、H 已爬取、I 文件夹层级/自动展开/未自动选中；14:18 拟补自动/owner 证据记录、手工表仍待验收。
 - `docs/qt-verification.md`：本节 §12（13:31 草稿 v2 → 14:18–14:21 阶段同步：补 cate-frontend 14:19 最终证据 205/0、旧 287/270、smoke 47/0、cate-backend 14:08/13:56 证据线索与 QA 14:14 阶段状态；→ 14:25 收尾阶段同步：顶部新增 12:10 收尾块，§12.2.1 重启后只读快照、§12.3 Lead final 运行态/套件日志、§12.5/12.6 更新为 PID 46964、Qt 46052、QA 待终版；最终 QA 矩阵/报告落盘后再做最终回填）。
-- **文档内未改范围**：`docs/qt-requirements-audit.md`（new-features-qa 主写）、`docs/archive/` 与 `docs/legacy-web/` 历史归档、真实 `data/`/Eagle、产品源码与其他 owner 测试均未由 docs-qa 修改。
+- **文档内未改范围**：`docs/qt-requirements-audit.md`（new-features-qa 主写）、`docs/legacy-web/` 历史归档（仓库无 `docs/archive/`）、真实 `data/`/Eagle、产品源码与其他 owner 测试均未由 docs-qa 修改。
 
-### 12.7 QA 终版回填（2026-12-19 14:55 同步；**当前结论**）
+### 12.7 上一轮 QA 终版回填（2026-12-19 14:55 同步；历史，最新见顶部与 §13）
 
 - **独立 QA 终版**：`new-features-qa`（task-31）用重启后的真实 8788 **PID 46964** 与新版 Qt **PID 46052**（14:21:07）在 **14:45:10** 完成 `QT_QPA_PLATFORM=windows python -X utf8 data/logs/nfqa_audit_round26.py`：**95/95 PASS、0 FAIL、0 errors、0 monitor_flash**，29 张 1440×900 截图；N01 6、N02 9、N03 9、N04 16、N05 14、N06 10、N07 6、N08 14、N09 5、N10 5、N00 1。真实 8788 只读，写操作全部走 Fake/隔离。终版报告：[`qt-requirements-audit.md`](qt-requirements-audit.md) 顶部“最新终态（14:45，第12轮）”与 §13（14:51:27 落盘，65,436 B）；§0–§12 是历史，不再作为当前矩阵。
 - **写路径与回归**：隔离后端 17/17（`data/logs/_nfqa_qt_round26_backend_iso.json`，14:43:48；仅 PATCH，验证 dsh→manual 保护、style/classification/Eagle 字段保留；真实 data 6 文件 sha 前后一致）；owner/Lead core 真实只读复跑 **27/27**（`_nfqa_qt_verify_owner_real.log`，14:46:22，N01 13/N03 8/N06 6、15 张截图；`app/screenshots/qt/requirements-audit/round27/`、`verify.json`），不是全量矩阵。docs-qa 独立模块证据保持：新轮后端 8 OK（17.833s，`tools/_docsqa_task30_backend.log`）、DSH 18 OK（35.685s，`_docsqa_task30_dsh_classify.log`）、新轮查看器上下张 61/61（`_docsqa_task27_viewer_embed.log`）、已爬取 238/0（`_docsqa_task28_category_filter.log`）、文件夹 45/0（`_docsqa_task28_folder_tree.log`）、旧 artist_dialog 287/270 与 folder 45/0（owner/Lead 日志）；Pixiv 多图 18 OK（`_docsqa_task29_pixiv_multiimage.log`）为 docs-qa 隔离证据。
@@ -429,3 +439,198 @@ python -X utf8 -m unittest tools.test_fetch_preserves_existing_media tools.test_
 - **真实写/Eagle 写边界（保留）**：真实 8788 全程只读 GET；真实保存/回滚、Eagle 绑定/解绑/同步未在真实库执行（仅 Fake/隔离 PATCH），真实 Eagle 只读 860 夹、linked 3 未变；Pixiv/Twitter 真实外网抓取、真实多图帖、DSH 重跑本轮均未执行（DSH 已完成 run 仅只读 171/171）。真实 960/2560、视频、exe、旧 Web、Chrome 扩展不属本轮 QA。N04 的 return 语义与 N04-09/N04-16 脚本假阴性见 §13.5/§13.6；owner 的 205/0、旧 287/270、只读 smoke 47/0 仍保留为阶段证据。
 - **证据路径**：终版矩阵 `data/logs/_nfqa_qt_round26.json`；stdout `_nfqa_qt_round26.stdout.log`；隔离 `_nfqa_qt_round26_backend_iso.json`；真实前/后 guard `_nfqa_qt_real_guard_before.json` / `_nfqa_qt_real_guard_after.json`；owner real `_nfqa_qt_verify_owner_real.log`；截图 `app/screenshots/qt/requirements-audit/round27/`（29 张 QA 原始截图）与 `app/screenshots/qt/new-round/`（owner/new-round）；报告 `docs/qt-requirements-audit.md` §13。
 - **同步范围**：README 顶部及 §8/验收摘要已改为 14:55 QA 终版口径；本文顶部、§12 标题/状态/§12.1 注记与本节已回填；`docs/manual-test.md` §4/§8 与 `docs/architecture.md` 验收注记同步。`docs/qt-requirements-audit.md` 由 new-features-qa 主写，docs-qa 未改。§12.1–§12.6 与 §12.2.1/§12.3 的“待 QA/尚未落盘”为 14:25 阶段记录，当前以本 §12.7 为准。
+
+---
+
+## 13. 2026-12-19 17:10 最新一轮（抓取进度 / 闪烁极小窗 / 文件夹树 / Eagle 提速；QA round-28）
+
+> 本节为当前最新结论与证据索引；§12.7 的 PID 46964/Qt 46052 与 round-27 95/95 是 14:55 上一轮历史，不再代表当前运行态。`docs/qt-requirements-audit.md` 由 new-features-qa 主写，**最终版已于 17:35:46 落盘（84,092 B，sha256 `893767449f4e04cbf2e66d7f9363c86ede616da950d63dad587c57977e0f2902`；顶部 + §14 最终口径，§13 为第 12 轮历史）**，docs-qa 未修改该报告；17:38 已按 §14 对齐本文与 README/架构/手工清单。
+
+### 13.1 结论与运行态（时点快照，动态）
+
+- **真实运行态（Lead 17:08 口径）**：真实 8788 后端 **PID 41160**；新版 Qt **PID 39028（16:59:11，由 `画师收集器.exe` 启动）**。docs-qa **17:05** 只读 GET：`/api/health` `ok=true`/version 1.0.0；`/api/categories` classified **365** / unclassified **97** / missing_subtags **0**；`/api/following` **679 / new 218 / archived 461 / failed 87**（updated 12:14:30）；`/api/crawler` running=false；`/api/eagle/folders` **860 / linked 3**（root `MXTHW8G7OPUXW`）；`/api/folders` count **8**（该时点）；`/api/classify/status` done，run `20261219-105540-4048e3`：171/171、written 74、unclassified_kept 97、failed/skipped 0（10:55:40→11:10:24）。用户仍在使用，数字会变，不能当固定断言。
+- **独立 QA round-28（17:06:17）**：`data/logs/_nfqa_audit_round28_v2.py` 对真实只读 8788 + 新版 Qt（PID 39028）与隔离 8817 写路径执行，v2 日志 **N01–N10 + N00 = 95/95 PASS、0 FAIL、0 errors、0 monitor_flash、29 screenshots**；JSON `_nfqa_qt_round28_v2.json`（43,604 B），日志 `_nfqa_qt_round28_v2.stdout.log`（21,819 B）。首跑 `_nfqa_qt_round28.stdout.log` 17:01:44 为 **91/4**（N08 12/14：N08-02/N08-11 对实时旧分类/真实 8788 的假阴性；N10 3/5：viewer 计数格式 `001 / 597` vs 预期 `01 / 597`），QA 修脚本后 v2 **95/95**；**首跑 91/4 不得写成当前失败**，也不是产品回归。证据截图 `app/screenshots/qt/requirements-audit/round28/`（以 QA 报告/最终 29 张为准）。
+- **冻结源码版本**：`qt_app/widgets/artist_dialog.py` 最终 sha256 `c48d10eab14c50591c3651d356b593fc8feb2bb5cc761320b8ee988b2885e504`，194,738 B，mtime **16:50:51**（cate-frontend 修复 G 自动填 P2 后的冻结版）；`detail_parts.py` sha256 `d0b00f70…c1a4`（13:48:18）；`folder_rail.py` sha256 `5d84ffa3…c6`（16:20:23）。证据 `data/logs/_iso_e2e_report.md` §1、`_iso_e2e_summary.json`。
+- **未写边界**：本轮 docs-qa 未修改产品代码/QA 报告/真实 data/Eagle，未重启真实服务或桌面；只读 GET + 文档落盘。QA round-28 的真实 8788 全程只读，写路径仅 Fake/隔离副本 8817（iso-e2e 另用 8826/8827/8828，已清理）。
+
+### 13.2 本轮用户反馈与落点（task-39/40/41）
+
+| 用户反馈/需求 | 源码落点与行为（冻结版） | 证据与边界 |
+| --- | --- | --- |
+| 详情加载 Eagle 爬虫图片/抓取时闪极小原生窗口 | 根因：尚未显示父窗的子 `QLabel`/子 Widget 被短暂提升为顶层，且 `clear_layout` 未 `hide`；window-auditor 修 `qt_app/widgets/common.py:224-231`（`quiet_clear_layout`/父窗保护）+ `artist_dialog` 多处 label/quiet-clear。 | `test_qt_popup_audit.py` **182/0**（`data/logs/_window_audit_popup_audit_final.log`）；全路径探针非 Popup 顶层 Show=0（`_window_audit_full_paths_probe2.log`）；QA round-28 **0 monitor_flash**。详见 §13.3。 |
+| 抓取进度不可见、轮询刷新导致页面闪烁 | cate-frontend `artist_dialog.py`（最终 16:50:51）：`_start_crawl` 调 `POST /api/crawler` 后以轻量状态/阶段文本轮询（约 2.5s）刷新进度，不再整页重建；显示阶段、进度、失败重试/取消；非数字 Pixiv handle 自动填（`pixiv_id` 非数字时从 `artist.id` 推数字）；已有目标不覆盖、不误标 dirty、不触发 PATCH。 | `test_qt_artist_dialog_progress.py` **263 PASS/0 FAIL**（`_task39_progress_1651.log`；`_window_audit_test_qt_artist_dialog_progress.log`）；`test_qt_artist_dialog_new_round.py` **205/0**（`_task39_new_round.log`）、旧 dialog **287/0**；`verify_task39_real.py` 真只读 **19 PASS/0 FAIL**（20 reads、mutations=0，`_task39_real_1654.log`，`app/screenshots/qt/task39-real/`）。Fake/只读不等于真实账号抓取。 |
+| 文件夹树：顶层收藏夹新增、拖动重挂/重排、原地双击重命名、三级缩进、包含子文件夹收藏 | app-ui task-40：`folder_rail.py` 根级/子级 `+`、拖拽重挂（≤3 层、禁止自身/后代、同级/根级重排）、行内 `QLineEdit`（Enter/Esc/失焦/空名/重名拦截，不再 `QInputDialog`）、缩进 ≥14–18px/级；`artists_page.py` + `category_filter.py` 增「包含子文件夹收藏」选项，与搜索/主分类/已爬取组合；无自动选中/滚动。 | `test_qt_folder_tree_new_round.py` **45/0**（`_window_audit_test_qt_folder_tree_new_round.log`）；`test_qt_folder_tree.py` **120/0**（`_window_audit_test_qt_folder_tree.log`）；`test_qt_category_filter.py` **238/0**（`_window_audit_test_qt_category_filter.log`）；截图 `app/screenshots/qt/task28/` 等。真实 create/rename/drag/delete 未点（仅 Fake/隔离）。 |
+| Eagle 同步慢；同步收藏集文件夹结构且不大规模改图片 | eagle-dev task-41：`tools/eagle_sync.py` 提速（并发差量、复用树/缓存、跳过未变化项）；`tools/eagle_tree_sync.py` 结构同步规划/dry-run：读本地 8 夹 → 计划在 Eagle 根「收藏集」建 9 夹，不改图片条目；未接 Qt UI/API。 | 基准 `_t41_eagle_bench_80.json`：mock loopback 80 items/2 位，workers=1 首轮 **12.85s** → workers=4 **3.785s（3.39×）**，次轮 0.384→0.352s；`unittest tools.test_eagle_link tools.test_eagle_tree_sync` **34 tests OK**（`_t41_final_unittest.log`）。结构 dry-run `_t41_tree_dryrun_final.json`：create9（local 8 + root1）、rename/move/adopt/noop/conflict/orphans 0、`eagle_writes=9` 为计划，`applied=false`；真实 Eagle 只读、未写。 |
+
+### 13.3 窗口/弹窗审计（window-auditor task-33）
+
+- **根因已定位并修复**：未显示的父窗下的子 Widget/`QLabel` 被短暂提升为顶层原生窗口；`qt_app/widgets/common.py:224-231` 与 `artist_dialog` 的 quiet-clear 显式 hide/父窗保护，防 `clear_layout` 遗留可见顶层。类型为间歇性原生闪烁小窗，非详情/查看器业务窗口。
+- **自动/动态证据**：`data/logs/_window_audit_popup_audit_final.log`（17:01:00）→ **pass=182 fail=0**；`_window_audit_static_final.txt`（16:56:59，53 行）记录 QInputDialog 仅旧 fallback、无 QFileDialog、QMessageBox 仅父模态确认；`_window_audit_full_paths_probe2.log`（16:59:40）→ `total_top=2 popups=2 nonpopup=0 unique_nonpopup=0`（主窗+合法 popup）；`_window_audit_watch.jsonl` 尾为 HEARTBEAT，**237 HEARTBEAT / 224 空**。QA round-28 **0 monitor_flash**（29 截图）。
+- **限制**：动态 watcher 为一轮有限观察，约 **17:21 到期**，之后需重新启动只读观察；不能写成永久监控或对真实用户所有操作/第三方弹窗的保证。`_window_audit_full_paths_probe2` 与 `_window_audit_popup_audit_final` 是只读/静态审计；未触发真实写入。
+
+### 13.4 视觉/布局专项（visual-qa task-38，终版 17:30）
+
+| 视口 | 检查/通过 | 截图 | 失败 |
+| --- | --- | --- | --- |
+| 960×700 | 143/143 | 43 | 0 |
+| 1440×900 | 143/143 | 43 | 0 |
+| 2560×1440 | 142/142 | 42 | 0 |
+
+- 证据：`data/logs/_visualqa_final_960.log`、`_visualqa_final_1440.log`、`_visualqa_final_2560.log`；结果 `data/logs/_visualqa_result_real_960x700.json` / `_1440x900.json` / `_2560x1440.json`；截图 `app/screenshots/qt/visual-audit-2/`（**203 张**；三档 43/43/42）与报告 `data/logs/_visualqa_report.md`（约 68 KB）。**95 项 QA round-28 与 visual 三档检查是两套独立证据**，不相互替代。
+- **已知问题（visual-qa 17:30 终版；无 P0/P1，不阻断验收）**：
+  - **P2-①** 960×700 Eagle 档案右说明卡第 3 步文字垂直裁切（`qt_app/pages/eagle_page.py:491-540/568-588`；1440/2560 正常）。
+  - **P2-②** 仅 FakeAPI 极端长分组/标签名 + 960 触发芯片重叠/窗口 960→973（真实数据未触发；edge-long 960 59/62、1440/2560 62/62，不计入三档通过数）。
+  - **P3**：960 标签保存按钮在首屏下方、Eagle 选择器 960 较窄、theme dim/placeholder 对比度 3.40/2.94/3.07/3.25:1、2560 固定 292 说明卡/DSH 720 偏小、已爬取“1 项/命中 2 位”文案。
+  - **失效绑定已知边界**：Po2y `pixiv_126793148` 的 `eagle_folder_id=MXQEVO0194MDQ` 不在当前 Eagle 860 夹快照中；详情 960 显示“文件夹列表未找到”，`linked=3` 实为 2 有效 + 1 失效。用户可在详情重选/解除，真实写不代做。
+- visual-qa 只读/截图，未写真实 data/Eagle；截图与结果为私有证据，不入 Git；已知问题不当阻断项，不写成全部视觉问题清零。
+
+### 13.5 隔离全栈实测（iso-e2e task-34；补 QA 未单列 G/I/J/R10 + E）
+
+- 环境：真实只读 8788（测试期外部由 46964 重启为 41160，非本验证者操作）+ 隔离后端 8826 + mock Eagle 8827 + mock Pixiv 8828；副本由只读复制真实 `data/` 生成，settings `enabled=false, sync_eagle=false`；终态隔离临时目录已删除、三服务已停止，日志保留。证据：`data/logs/_iso_e2e_report.md`（17:06:22，64,586 B）、`_iso_e2e_summary.json`、`data/logs/_iso_e2e/`。
+- **真实 HTTP 隔离 40/40 PASS**：G 自动填 **59/59**（55 real Qt + 4 parser；12/12 非数字 `pixiv_id` 自动填）；I 文件夹 API **10/10**（1/2/3 层成功、第 4 层 400、重名 409、不存在父 400、落盘）；J Pixiv 多图 **10/10**（真实 crawler + 本地确定性 Pixiv mock，5 图 = 100 3 页 + 200 2 页；R18 400 被 safe_mode 过滤；works/字节/清理正确）；R10 隔离真实 `PATCH` **12/12**（sub_tags/main_tag/style_tags/folder_id、dsh→manual、非法 400 零写、API/克隆基线回滚）；E Eagle 绑定/解绑 **7/7**（仅 mock Eagle 8827，真实 41595 只读/无写请求）。
+- **缺陷**：发现并修复 1 个 P2 `ISO-G-01`（非数字 handle/`pixiv_id` 被 autofill 拦截）；cate-frontend 在冻结 sha `c48d10ea…e504` 修复，59/59 复验通过，状态 fixed_and_closed；4 个低风险观察项（unbind 去除空 `eagle_folder_id` 键等，归一化后与基线等价、不阻断），无未关闭阻断/高/中缺陷。真实库 73 文件前后 `changed=0/added=0/removed=0`，14 个关键 sha256 全同。
+- **诚实边界**：G 真 Qt 为 offscreen 对话框+真实隔离 ApiClient（非用户桌面主窗）；I 的 UI rail 为 fake 45/45，真实 HTTP 10/10 分开验证；J 用本地 mock 非线上 Pixiv；E 用 mock Eagle 非真实 41595；R10 只在隔离副本，真实 8788 未收写请求。**这些是隔离/模拟证据，不等于真实账号抓取或真实 Eagle 写。**
+
+### 13.6 本轮套件/证据索引（owner + docs-qa 只读核对；docs-qa 未全部独立重跑）
+
+- `tools/test_qt_artist_dialog_new_round.py` **205/0**；`tools/test_qt_artist_dialog.py` **287/0**；`tools/test_qt_taxonomy.py` **270/0**；`tools/test_qt_category_filter.py` **238/0**；`tools/test_qt_artist_dialog_progress.py` **263/0**；`tools/test_qt_popup_audit.py` **182/0**；`tools/test_qt_folder_tree_new_round.py` **45/0**；`tools/test_qt_folder_tree.py` **120/0**；`tools/test_qt_classify_embed.py` **41/0**；`tools/test_qt_image_viewer_embed.py` **61/61**；`tools/test_qt_eagle_repair_fake.py` 118 checks/0 failed；`tools.verify_task39_real` 真只读 **19/0**（20 reads、mutations 0）；Eagle `test_eagle_link` + `test_eagle_tree_sync` **34 tests OK**；bench **12.85→3.785s（mock）**。
+- 上面的通过数是各 owner 运行/日志或 QA 报告记录（`tools/_task39_*`、`tools/_t41_*`、`data/logs/_window_audit_*`、`_nfqa_qt_round28_v2.*`、`_iso_e2e_report.md`）；docs-qa 17:10 只读核对了文件/日志尾部/摘要并整理，不把 owner 结果改写为 docs-qa 独立复跑。QA round-28 为本轮独立验收主证据（95/95）；另有 QA 独立 **R10 隔离真实 HTTP 21/21**（17:22:56，唯一最终；中间 17/4 与 17/17 仅断言口径）与 **task-39 进度/轮询 263/263**；最终矩阵/未单列项/真实边界以 `docs/qt-requirements-audit.md` §14 为准（§13 为第 12 轮历史）。
+- 回归：旧 dialog 287/287、taxonomy 270/270、category_filter 238/0、viewer 61/61、classify embed 41/0、folder tree 45/0+120/0、DSH poll PASS、Eagle repair 118/0；见 `data/logs/_window_audit_regress.log`（17:02:49）与 `_iso_e2e_report.md`。
+
+### 13.7 已知限制与未验证（不得写成全项真实验收）
+
+1. **真实写路径未由 QA/docs-qa 执行**：真实 Eagle 绑定/解绑/同步、Eagle 收藏集结构同步真实写入（仅工具+dry-run，未接 UI/API）、真实外网 Pixiv/Twitter 抓取与多图帖、真实账号登录、真实 DSH 重跑均未执行；真实 8788 全程只读 GET，写只走 Fake/隔离 8817 或 iso 副本 8826。用户数据/Eagle 当前未由本轮测试改动。
+2. **QA 95 项未单列 G/I/J**：Pixiv ID 自动填、侧栏子夹/文件夹树、Pixiv 多图抓全由 owner 205/263 与 iso 59/59、45/45、10/10 补测；不能把这些补测说成 QA 95 项内部通过；QA 独立只做 95 项、R10 21 项与 progress 263 项，详见 QA 报告 §14.1/§14.4。
+3. **性能/结构同步仅 mock/dry-run**：Eagle 提速基准是 loopback mock（80 items）；3.39× 不等于真实 Eagle 库/全量 860 夹实测。`eagle_tree_sync` dry-run 计划 create9 不是已执行写入；真实结构同步与回滚需 Lead/用户另行决策/确认。
+4. **视觉**：三档 960/1440/2560 为 143/143、143/143、142/142（0 error、无 P0/P1）；存在 P2-① 960 Eagle 说明卡第 3 步裁切、P2-② FakeAPI 极端长文本在 960 的芯片重叠/窗口 960→973（真实数据未触发；edge-long 960 59/62、1440/2560 62/62）及 P3 项（见 §13.4）；不能写成全部视觉问题已清零。失效绑定 `MXQEVO0194MDQ`（Po2y）不在 860 夹快照中，linked=3 实为 2 有效+1 失效，用户可重选/解除，真实写不代做。
+5. **窗口观察时效**：`_window_audit_watch.jsonl` watcher 约 17:21 到期，237 HEARTBEAT/224 空只是该观察窗内证据；不是长期驻留保证。
+6. **QA 报告版本（已定稿）**：`docs/qt-requirements-audit.md` **17:35:46 最终版 84,092 B**（sha256 `893767449f4e04cbf2e66d7f9363c86ede616da950d63dad587c57977e0f2902`；顶部 banner + §14 最终口径；§13 已标第 12 轮历史；QA 17:37 确认不再更新）。34 项矩阵 25 通过 / 4 部分 / 0 未通过 / 0 进行中 / 4 未验证 / 1 不适用；QA 独立 round-28 95/95、R10 21/21（17:22:56 唯一最终）、progress 263/263。真实外网抓取、真实 Eagle 写/同步/结构同步、真实账号登录、真实关注重试未执行；QA 未操作真实 Qt 39028，独立轮仅 1440×900；96/2560 与 G/I/J/E 等按队友证据单列。docs-qa 未修改该报告。
+7. **旧轮边界保留**：真实登录、Chrome 关注采集、原生视频实播限制、旧 Web 归档、960/2560 等与 §10–§12 相同；旧 PID 46964/46052 与 round-27 数字仅历史。
+
+### 13.8 QA §14 最终口径回填（2026-12-19 17:35:46；docs-qa 17:38–17:42 对齐）
+
+- **独立报告**：[`qt-requirements-audit.md`](qt-requirements-audit.md) 最终版 17:35:46、**84,092 B**、sha256 `893767449f4e04cbf2e66d7f9363c86ede616da950d63dad587c57977e0f2902`；顶部 banner + §14 为最新最终口径，§13 为第 12 轮历史，§0–§12 为 task-21 历史。QA 17:37 确认该报告不再更新。
+- **QA 独立通过的只有三组**：① round-28 N01–N10 + N00 **95/95 PASS**（0 FAIL、0 errors、0 monitor_flash，29 张 1440×900，`_nfqa_qt_round28_v2.stdout.log` 17:06:17）；② **R10 隔离真实 HTTP 写路径 21/21 PASS**（17:22:56 JSON 为唯一最终记录；8817 克隆副本 + 8818 mock Eagle；真实 10 文件 sha256 前后一致、真实 8788 PID 41160 未变、mock Eagle 零写、副本已清、8817/8818 已关）；③ task-39 进度/轮询/重试/取消/不覆盖套件 **263/263 PASS、RC=0**（offscreen + in-memory Fake；`_nfqa_qt_task39_progress.log`，会更新 `app/screenshots/qt/task39` 同名截图，不计入 QA 29 张）。
+- **34 项矩阵不变**：通过 25 / 部分 4（R15、R19、R28、R29）/ 未通过 0 / 进行中 0 / 未验证 4（R02、R22、R25、R31）/ 不适用 1（R04）。中间数字 91/4（round-28 首跑）、17/4 与 17/17（R10 driver 断言/字段口径迭代）均非产品失败，不引为当前失败或开放缺陷。
+- **队友专项单列（不写入 QA 独立通过数，也不改 34 项状态）**：window-auditor 182/0；visual-qa 960/1440/2560 = 143/143、143/143、142/142（203 截图，P2/P3 及失效绑定见 §13.4）；iso-e2e 隔离真实 HTTP 40/40（G 真 Qt 59/59、I 45/45、J 10/10、R10 iso-e2e 12/12、E 7/7；真实库 73 文件 changed=0）；task-39 owner progress 263/0、new-round 205/0、旧 dialog 287/0、taxonomy 270/0、category_filter 238/0、folder tree 45/0+120/0 等；task-40/41（Eagle 34 tests、bench 3.39× 为 mock、tree dry-run 仅计划未写）为 owner 证据。
+- **真实边界**：真实网络抓取（Pixiv/Twitter/多图帖）、真实 Eagle 绑定/解绑/同步/结构同步、真实账号登录、真实关注重试、真实 DSH 重跑均未由 QA 或 docs-qa 执行；真实 8788 只读（17:36 复核 PID 41160、462 位、scheduler alive）；真实 data 未被本 QA 写入；R10 写只发生在隔离 clone/mock Eagle；QA 未操作真实 Qt PID 39028；独立轮仅 1440×900，960/2560 按 visual-qa 证据。数据/进程为时点快照，动态可变。
+
+---
+
+## 14. 2026-12-19 19:00 后 Round 31 中期草稿（详情右侧分栏 / 查看器居中 / 首页交互 / 关注待采集 / 目录颜色追加；历史，最新见 §15）
+
+> **状态（docs-qa 2026-12-19 20:30，Asia/Shanghai）：Round 31 本轮草稿；独立 QA 终版报告尚未落盘，最终数字待回填。** 截至此时 `docs/qt-requirements-audit.md` 仍是 17:35:46 的 Round 28 历史版（84,092 B）；QA 20:16 的 fake **184/184 PASS**、20:14 的真实只读（PID 35244、680 位）只是阶段证据，**不是最终矩阵**。独立回归 **33 套 23 rc=0 / 10 rc!=0**（`data/logs/_regression_round31_report.md`）必须如实保留，不能写成全绿。用户 20:19 追加修正（颜色归收藏夹目录）与 960 折叠的最终口径正在落盘/重启确认中；**真实写（真实 Eagle/同步/外网抓取/账号登录/真实目录颜色写）未由 docs-qa 执行**。§13 及以前均为历史。
+
+### 14.1 当前运行态快照（只读；动态数据）
+
+| 项目 | 值 | 说明 |
+| --- | --- | --- |
+| 真实后端（20:28:02 docs-qa 只读 health） | `ok=true`、PID **35244**、version 1.0.0、scheduler alive | 旧代码，不含 20:26 落盘的 folder color 后端；Lead 将在 cate 落盘后重启，最终 PID 以重启后只读为准 |
+| 画师 / 作品（20:28:02 `/api/stats`） | **680** 位 / **3029** 件；平台 pixiv 679 + xiaohongshu 1；main tags 插画师 392 / 未分类 287 / 游戏·资讯 1 | 数据由真实用户/应用持续变化，非固定断言 |
+| 关注（QA 20:25 真实只读证据） | 680 位；`_nfqa_round31_evidence/real_readonly_e.json` 记录 following 等视图 | 更早 19:24 following-frontend 只读：total 679 / new 153 / archived 526 / failed 121；均带时间点，不混用 |
+| QA 真实只读（20:16 前） | PID 35244 / 680 位；20:25 base 只读基线 `_nfqa_round31_evidence/real_baseline_2021.json` | 真实 `data/` 在 QA 20:25–20:26 的 hash 对照有变化，来自运行中的真实 app/用户操作；**不是** QA 写入，也不能用“前后所有文件不变”作字面宣称（详见 QA 报告最终口径） |
+| 真实桌面 | 20:20 进程 `pythonw PID 48408 app/desktop.py --port 8788` | 旧代码窗口；重启后的最终 Qt PID 后于 23:10 确认为 6612（见 §15） |
+| 本次 docs-qa | 仅只读 GET + 文档编辑 | 未停/未重启真实 8788；未写真实 data/Eagle；未修改产品源码与 QA 报告 |
+
+### 14.2 用户反馈与实现落点（源码事实）
+
+| 用户要求（19:00–19:20） | 在盘实现（Round 31 源码） | 证据与边界（owner 专项/待 QA 终验） |
+| --- | --- | --- |
+| 详情不再左栏/三栏，改主窗右侧可拖动分栏；顶部横向画师信息；代表作不再占左栏，有爬虫作品后中栏切作品；底部「爬虫与图片管理」可折叠 | `qt_app/shell.py`：水平 `mainSplitter` + 右侧 `detail_host`（objectName `detailHost`，初始隐藏、minWidth 620、stretch 1/0、handleWidth 6），拖动比例记忆限 0.25–0.80、可收起；`open_artist/show_artist` 走右栏而非 overlay。`artist_dialog.py` `_header_mode=True`、`_arrange_body("header_top")`：顶部 `left_frame` 横跨整行（内三列身份/文件夹/简介），中部 `mid_frame` 全宽（`_render_middle`：有作品→WorkGrid，无作品→中栏 `dtMidReps` 代表作），底部 `right_frame` 横跨整行；`_apply_responsive_widths` 高 <1000 默认折叠（用户手动切换后记偏好），按钮 `dtCrawlerCollapseBtn`，标题 `dtRightTitle`「爬虫与图片管理」，tooltip/可访问「展开/折叠爬虫与图片管理」。 | 960 默认折叠是设计取舍；Lead 20:19 要求 cate-frontend 在抓取开始/轮询时自动展开并保留全局上浮进度条（落盘中，最终以 QA/Lead 证据回填）。旧 `test_qt_artist_dialog_progress`（45/1）、`test_qt_artist_dialog`（0/1）、`test_qt_artist_dialog_new_round`（72/1）失败是旧三栏/进度断言未同步，计红灯但不归因产品回归；回归报告 `_regression_round31_report.md` §5.4。 |
+| 查看器居中、双关闭、黑区关闭、左右两侧悬浮箭头 | `shell._layout_overlays()`：viewer 面板约 72%×78% 居中（min 900×580，外圈 48px；宿主遮罩 `rgba(6,8,12,196)`）。`image_viewer.py`：`viewerCloseLeft` 左上 + `viewerClose` 右上（36×36）；`viewerPrev`/`viewerNext` 为 `_media_stack` 子控件，46×46 悬浮左右两侧中部，`_reposition_nav_buttons` 按宽度避让；`←/→` 键盘导航首尾禁用不回绕；底部只保留缩略图/信息，不再创建旧上/下一张按钮。 | viewer-dev：`tools/test_qt_image_viewer_embed.py` **100/100**（round31 更新）；`tools/test_qt_image_viewer_shell.py` **50/50**；静态 **59/59**、视频 offscreen **19/19** + 真 QPA **22/22**；截图 `app/screenshots/qt/viewer_shell_{960,1440,1920,2560}.png`、`viewer_panel_1440.png` 等；报告 `tools/_probe/qt_viewer/round31/REPORT.md`。原生 QMediaPlayer 视频实播仍失败，实际为 ffmpeg→GIF→QMovie 回退（历史限制保留）。 |
+| 首页：爬虫最新最多 6 张封面、大小滑条、多选拖动、右键重新抓取 | `artist_grid.py`：封面取 `cover_works`（最多 6 个不同作品，fallback 代表作）；Ctrl/Shift/Ctrl+A 多选与拖动（移动/重排）；`set_zoom_scale` 70–150%。`artists_page.py`：封面大小条 `artistCoverZoomBar` / QSlider `artistCoverZoom`（70–150 step 5）/ `artistCoverZoomValue` / 重置，QSettings 持久化、即时重排并保留滚动；右键「重新抓取」`_crawl_targets_for` 优先 `crawler_targets`，否则 Pixiv/X/Bilibili 推断，POST `/api/crawler`（`artist_id`、`targets`、`sync_eagle=True`）并 toast/刷新；无目标中文提示。 | regression：`test_qt_grid_zoom.py` **177/0**；`test_artist_cover.py` 13/1 红灯是旧契约（`crawler_works` 新相册字段，见 §14.3）；`test_qt_folder_align.py` **440/0**。多选/重新抓取行为由 cate/app-ui 自测与 QA Round 31 复核；**真实右键重新抓取会触发真实抓取并 `sync_eagle=True` 写 Eagle，手工/QA 仅应在隔离/mock 验证；未做真实点击**。 |
+| 收藏夹右键删除、内置根保护、图标对齐、「包含子文件夹收藏」记忆 | `folder_rail.py`：`BUILTIN_ROOT_IDS` 当前 4 个（`f_root_artist`、`f_root_outfit`、`f_root_coser`、`f_root_news`；`DEFAULT_ROOT_FOLDERS` 同）；内置根删除禁用 + 中文 tooltip；自定义根/子夹可删，子夹提示“画师会保留并迁移到父文件夹”。`artists_page._delete_folder`：二次确认（危险默认取消）、DELETE `/api/folders/<id>`、之后分页重拉/选中回退/滚动恢复/防重入/错误 toast。`_TickCheckBox("包含子文件夹收藏")` objectName `artistIncludeSubfolders` 默认 true，QSettings 按筛选 key 记忆；`_icon_rect`/chevron 独立槽对齐。 | regression：`test_qt_folder_tree.py` **126/0**、`test_qt_folder_tree_new_round.py` **45/0**；`test_qt_folder_delete.py` 143/1 红灯来自真实 QSettings 用户偏好 `folder:f_root_artist=false` 未隔离（§14.3）；真实删除未由 docs-qa 执行、真实 35244 旧代码未点击；以 QA/隔离结果为准。Lead 口径称“内置三根”，源码/API 事实为 **4 个默认根**，如 QA 最终叫法不同以 QA 实际验收为准。 |
+| 关注页「待采集 · 未入档」快捷视图；专属更新预览；批量入档后移出；小红书/仅头像提示 | `following_page.py`：`QUICK_OPTIONS` 全部/待采集·未入档（`new_count`）/已入档/抓取失败；`followingQuick_new` 只列 `in_archive=false`，在平台/搜索筛选之上叠加；`followingPending*` 提示/空态/清除筛选；`_on_refresh_pending` 仅处理当前筛选未入档且 `preview_supported` 的条目，每批 4 位、后端自动建档、完成后重拉并自动移出待采集；小红书/仅头像不支持时提示“仅保留头像，不支持自动更新预览；可单行「加入档案」移出待采集”。 | following-frontend：`test_qt_following_new_round.py` **127/0**（新 fake）、旧 85 项 **85/85**；真实只读 19:24 **13/13**（仅 GET、无写入、41 个非本地图片被阻断）；截图 `app/screenshots/qt/round31/round31_01..04_*`、`round31_real_01..05_1440.png`，说明 `app/screenshots/qt/round30/README_round30.md`。已知限制：1360 右端提示文案略贴边；真实 8788 未做写。 |
+| 滚轮防误触 | `qt_app/widgets` 相关下拉/滑条；`test_qt_wheel_guard.py` **11/0**。 | regression 通过；仅 offscreen/fake 范围，不外推到真实桌面所有滚轮控件。 |
+| **20:19 用户修正**：颜色应在左侧目录树（不是画师卡） | **`folder.color` 后端**：cate-backend 20:26 已落盘 `app/folders.py` `normalize_folder_color`/`plan_update_folder(color=...)` + `app/server.py` `PATCH /api/folders/<id>` 支持 `color`（GET 返回/落盘；与 name/parent/order 同路径）；**app-ui 待落盘**：目录树右键「指定颜色」调色板 + 行着色；**画师卡右键颜色菜单/左缘色条移除，`artists.color` 保留后端字段不显示**（app-ui 在 `artist_grid.py` 落盘中；`test_artist_color.py` 9/0 仅证明历史 artist.color 后端，不是目录颜色验收）。 | 真实 35244 是旧代码，不含 folder color，20:25 QA 证据 `folders_with_color` 只读为空即符合预期；**未验收**。待 cate/app-ui 落盘 + Lead 重启，由 QA/Lead 验证 GET/PATCH/持久化/非法色/目录行着色/卡片无颜色入口/真实重启后仍生效；回填见 §14.5。 |
+
+### 14.3 回归与 owner 证据（非 QA 最终矩阵）
+
+- **独立回归（regression-runner，`data/logs/_regression_round31_report.md`，20:16:18）**：19:45:57–19:51:30 串行 **33 套**：**23 rc=0 / 10 rc!=0**，加 `py_compile` 55 文件 rc=0。全过项（节选）：`test_qt_grid_zoom` 177/0、`test_qt_folder_align` 440/0、`test_qt_following_new_round` 127/0、`test_qt_category_filter` 238/0、`test_qt_taxonomy` 270/0、`test_qt_folder_tree` 126/0、`test_qt_folder_tree_new_round` 45/0、`test_qt_image_viewer_embed` 100/100、`test_qt_wheel_guard` 11/0、`test_qt_classify_embed` 41/0、`test_qt_eagle_repair_fake` 118/0、`test_media_repair` 16/0、`test_pixiv_multiimage` 18/0 等。
+- **10 红灯分类（全部如实计入，不写全绿；报告 §5）**：① 真实 data 被并发写入触发保护 3 套：`test_following` 933/1、`test_media_routes` 309/1、`test_new_round_backend` 13 测试 OK + 1 tearDown error；② 真实数据夹具假设失效 1 套：`test_folders_favorites` 380/8（2 WARN）；③ 旧 `crawler_works` 新相册字段旧契约 1 套：`test_artist_cover` 13/1；④ 旧三栏/覆盖层 Qt 断言 4 套 + popup 崩溃：`test_qt_artist_dialog` 0/1（旧宽度断言）、`test_qt_artist_dialog_new_round` 72/1（旧紧凑布局宽度）、`test_qt_artist_dialog_progress` 45/1（960 默认折叠使进度文字不可见；Lead 20:19 要求改为抓取中自动展开+上浮条，落盘中）、`test_qt_popup_audit` 162/1 后进程 `0xC0000005`（H 详情不再走 overlay；回归报告标注需另排查 offscreen 退出崩溃）；⑤ 真实 QSettings 未隔离 1 套：`test_qt_folder_delete` 143/1（`folder:f_root_artist=false` 偏好）。报告结论是“未发现可独立归因的 Round 31 新功能回归，但 10 个红灯按当前口径计入，需更新/隔离测试或冻结数据后复跑”。
+- **回归带来的环境发现**：真实 `data/` 在 19:45–19:53 测试窗口内确有 200 新图、1 移图、6 个核心 JSON/BAK 变更，证据链指向真实运行中 app/用户操作，不是回归套件写入；Qt 测试可能短暂写入真实用户 QSettings，不完全等价于真实 data 只读。**不将“全量真实库未变”写成通过证明。**
+- **QA（阶段，20:16 前）**：Round 31 QA fake `_nfqa_round31_fake.json` 20:16:09 为 **184/184 PASS**（此前 20:0x 的 172/178 为中间修复，非最终）；真实只读 `_nfqa_round31_evidence/real_readonly_e.json` 20:25:40、`real_baseline_2021.json` 20:25:01、`real_hash_after_readonly.json` 20:26:33；QA 20:17 告知最终 ETA 20:35–20:45。**当前仍未有 Round 31 QA 最终报告；以上都不是最终矩阵。**
+- **owner 专项（不算 QA 独立通过）**：viewer-dev（见 §14.2、`tools/_probe/qt_viewer/round31/REPORT.md`）；following-frontend 127/0、85/85、只读 13/13；cate-frontend 等 Round 31 脚本（app-ui 目录颜色落盘后再补）；`test_qt_grid_zoom` 177/0、`test_qt_folder_align` 440/0 等回归数字见上。Round 31 的 visual-qa 最终报告截至 20:30 尚未见落盘，不引用 Round 28 的 143/143/142 充当本轮视觉结果。
+- **QA 中间复跑另见**：`data/logs/_round31_new.log` / `_round31_old.log`（20:26:35）内部复跑旧/新断言有失败（如旧布局宽度、键盘焦点），是 QA 自测夹具适配中的中间结果，**20:26 不作为产品结论**；最终以 QA 落盘报告为准。
+
+### 14.4 已知限制与未验证（Round 31）
+
+1. **QA 最终报告未落盘**：`docs/qt-requirements-audit.md` 仍为 Round 28 17:35:46 版；Round 31 的独立通过数、矩阵、真实只读最终 PID/截图、未验证项与视觉专项在 QA 落盘前一律保持“待回填”，不得引用旧 95/95。QA 报告由 new-features-qa 主写，docs-qa 未改。
+2. **颜色归属修正尚未终验**：后端 `folder.color` 20:26 落盘、app-ui 目录调色/行着色落盘中；真实 8788 PID 35244 仍为旧代码（20:25 只读 `folders_with_color` 空是版本差异，不是失败）。后续已由 Lead 重启 + QA 复验（终版 586/0，见 §15）；`artists.color` 仅兼容不显示；旧 `test_artist_color` 9/0 不能写成目录颜色通过。
+3. **960 折叠与抓取进度**：默认折叠是设计取舍；自动展开/上浮进度条若在冻结前未完成，则 960 抓取中进度文字需手动展开可见（旧 `test_qt_artist_dialog_progress` 红灯保留），最终以 QA/Lead 证据回填，不提前写“已修”。
+4. **回归未全绿**：23/33 通过、10 红灯（原因见 §14.3）；“无新功能回归”与“计入失败”同时成立，需测试更新/数据冻结后复跑，不能写成全绿。`test_qt_popup_audit` 的 `0xC0000005` 退出崩溃仍待排查。
+5. **真实写/网络/桌面未做**：真实 Eagle 写/同步、真实右键重新抓取、真实目录颜色 PATCH/重启、真实关注批量更新（会触网/入档）、真实账号登录/Chrome 采集、真实 DSH 重跑均未由 docs-qa 执行；真实 8788 只读；隔离/mock/fake 证据不能替代。
+6. **真实库动态变化**：20:28 health 为 PID 35244/680 位/3029 件，following 与分类计数随时间变化；真实 data 在回归窗口/QA 只读窗口内有用户/app 写入，不能写“全部 hash 不变”。
+7. **视觉/窗口**：Round 31 的 visual-qa/window 终版未落盘；旧 Round 28 的 143/143/142、182/0 等不当作本轮结果；following 已知提示文案 1360 右端略贴边（owner 自述）；旧 P2/P3 仍按 §13.4 历史。
+8. **历史限制保留**：原生 QMediaPlayer 视频实播失败、ffmpeg→GIF→QMovie 回退，真实登录/采集边界，旧 Web 归档，旧 `verify_following.py`/`final_verify.py` 仅旧 Web 历史，均不重复声称修复。
+
+### 14.5 QA Round 31 最终报告与回填（待落盘）
+
+- **QA 最终报告**：`待落盘/回填`（将记录 mtime、字节、sha256、顶部终态、矩阵通过/部分/未通过/未验证/不适用、真实只读时间/PID、最终截图路径、未验证边界）。
+- **QA 独立结果**：`待回填`（fake 阶段 184/184 不是最终）；**真实只读** `待回填`；**隔离写**（若 QA 本轮执行）`待回填`。
+- **visual-qa / Lead 重启后最终 PID、Qt PID**：`待回填`。
+- **目录颜色（folder.color）与 960 自动展开最终状态**：`待回填`（20:30 时后端已落盘、UI 未落盘）。
+
+### 14.6 docs-qa 本轮改动与边界
+
+- 改动文件：`README.md`（顶部 Round 31 banner、§1/§4 的详情/查看器/封面/颜色修正/待采集/960 说明、§10 新增 Round 31 测试/证据小节、§11 Round 31 已知限制、§12 索引待最终回填）、`docs/architecture.md`（顶部 Round 31、§5 组件与交互、颜色归属/目录颜色、边界）、`docs/manual-test.md`（顶部 Round 31、新增 §10 手工清单，§9 标历史；目录颜色/960 口径按 Lead 消息）、`docs/round31-notes.md`（Round 31 源码对照与回填草稿）、`docs/qt-verification.md`（本节与顶部 banner）。
+- 未改：`docs/qt-requirements-audit.md`（QA 主写）、`docs/following.md` / `docs/following-verification.md`（非本轮，仅保持既有）、产品源码 `app/**`、`qt_app/**`、`tools/test_*`、真实 `data/**`/Eagle、`extension/**`；未重启/停止真实 8788 或 Qt。docs-qa 仅只读 GET + 文档落盘。
+- 文档口径：源码事实以 20:26–20:30 在盘文件为准；行号/大小/最终 PID/测试数字在 QA/Lead 最终落盘后回填并复核链接；`round31-notes.md` 明确为工作底稿、非验收结论。
+
+## 15. Round 31 收尾 / Round 32 增补（2026-12-19 22:30 后落盘；QA 终版）
+
+> 本章为 docs-qa 对 Round 31 收尾及 22:35 后 Round 32 增补的独立汇总/证据索引；**独立 QA 终版报告是 `data/logs/qa_round31.md`（沿用 round31 编号，包含 Round 32 收尾项）**，截图目录 `app/screenshots/qt/round31-qa/`。QA 报告由 new-features-qa 主写，docs-qa 不修改。§14 的 Round 31 中期草稿（20:30）保留为历史。
+
+### 15.1 QA 终版回填（独立结果，不混入 owner 自测）
+
+**独立 QA 终版报告已落盘：`data/logs/qa_round31.md`（报告时间 23:02，证据冻结约 22:59；文件 23:03:36，22,652 B，sha256 `176a0ecda48ad4303f934b7513ebe5bbef689fe4d995830af0d97947fe2bf277`）**。结论：**586 PASS / 0 FAIL**。
+
+| 套件 | 结果 | 最后复跑 | 备注 |
+|---|---:|---|---|
+| A 右键菜单/颜色/收藏/置顶/移动/重抓/删除/原页 + B 多选拖动 | 76/0 | 21:08:44 | A 55 + B 21；fake/真实菜单选择 |
+| D 详情信息带/三栏/折叠 960/640/1440/2560 | 192/0 | 22:10:57 | 首轮 188/4 头部遮挡，cate-frontend 修复后通过 |
+| E `cover_works` 后端/颜色/只读保护 | 50/0 | 20:45:25 | 隔离 HTTP；680 人分页、6 图上限/fallback |
+| G 目录颜色 + 内联新建 + includeSubfolders 记忆 | 112/0 | 21:28:44 | G1 38 + G2 41 + G3 33 |
+| H 收藏夹拉伸（task-58A） | 49/0 | **22:59:20** | 45/4 为单次缩窄到 1020 被夹 1090 的 P2；app-ui `artists_page.py:383` 修复后通过 |
+| R32 大师评级后端 | 20/0 | 22:33:16 | 隔离 8812；PATCH 校验/单键/备份/重启持久化 |
+| R32 Eagle 直读 API | 12/0 | 22:34:27 | 真实 Eagle 只读 860 文件夹；`pixiv_22334948` 149 条；HEAD 200/Range 206；不落盘 |
+| R32 左侧大师评级 UI + 详情按钮 | 16/0 | 22:34:43 | fake 10 人 3 大师；筛选/搜索/计数/独立于收藏/失败回滚 |
+| R32 封面拼图（6 图） | 59/0 | 22:27:42 | tile 偏移 P2 修复；6 图上/下限/缺尺寸 fallback/1020/1440 无溢出 |
+| **合计** | **586/0** | 最终 22:59 | 不含历史 fake 184/0 与 Web 117 条 |
+
+- **问题**：无未解决 P0/P1；三处中途 P2 均已修复并由 QA 复跑（D 遮挡 `188/4→192/0`；H clamp `45/4→49/0`；拼图 tile 未加卡片偏移 `59/0`）；保留 1 条 P3 观察：爬虫站点下拉切换后「访问」href 要等输入/失焦才刷新。历史失败证据仍在 QA 报告 §4/§5 与 `round31-qa/`（`D_v1_overlap_*`、`H_rail_single_resize_clamp_1090.png`、`R32_cover_mosaic_before_fix_crop.png`）。
+- **QA 报告 §5.3 未独立验证（取证时点，不得读作已真实验收）**：真实账号登录；真实 Eagle 写入/解绑/同步；真实平台网络抓取/限速链路；task-55 全局限速与 X 关联链接；Eagle 画廊 UI 及其他 22:59 后落盘项；DSH 分类实际重抽；最终重启后的真实桌面 Qt 交互。QA 报告落盘时（23:02）与 23:04 均无桌面 Qt 进程（39164 于 22:43:32 退出），后端 PID 1452 仍只读健康；**随后最终 Qt PID 6612 于 23:08:56 启动，由 Lead 23:09 截图确认、docs-qa 23:10 只读核对 health/进程（非 QA 独立点击/截图验收）**；真实登录/Eagle 写/抓取均在隔离或 mock。**FxTwitter 上游限流已加熔断和 Jina 兜底，但 NINE/kanine41 仍可能失败**；真实数据由用户实时写入 709→可能更多。
+- **真实 data 边界**：真实 8788 全程仅 GET；23:02/23:04 仍 PID 1452、709 人、generated_at 22:31:25。真实 `artists.json` 在 QA 窗口因外部用户/其它 owner 写入漂移：`08b952…`/4,635,484 B（680 人）→ `7e02d8…`/4,713,372 B（709 人）；不能声明全量 hash 不变。QA 隔离 8812 已停止并删临时数据；QSettings 测试后恢复基线；唯一真实 Eagle 写是 Lead 手动绑定可乐米mi。
+- **历史分开**：Web 基线（06:22 版本）见 `docs/new-features-qa.md`（23:04:01，13,867 B；117 条记录全 PASS，旧版，不等于本轮 Qt 构建）；早前回归 23/33（10 红）为旧窗口，不与 586 混算。
+
+### 15.2 docs-qa 只读基线与最终进程
+
+- **最终运行态（交付终版；Lead 23:10 确认、docs-qa 23:10 只读核对；不再重启）**：后端 **PID 21800**（pythonw，23:07:43 启动；加载最新 task-55 + Twitter 熔断/备用通道 + `app/importers.py` 新代码；原 PID 1452 已停）；docs-qa 23:10 GET `/api/health` → `ok=true`、PID 21800、version 1.0.0、scheduler alive（last_tick 23:10:50）、data.artists **709**；PowerShell `Get-Process`：PID 6612 `pythonw` StartTime 23:08:56、MainWindowTitle「画师收集器」、Responding True；PID 21800 `pythonw` StartTime 23:07:43、无窗口、Responding True。最终 Qt 由 `画师收集器.exe` 于 23:08:56 启动；`data/logs/desktop.log` 23:08:56–57 记录 `reuse backend pid=21800`、`opening Qt window`；Lead 截图 `app/screenshots/qt/final_desktop_live.png`（23:09:44，3,350,062 B）。**最终 PID 为交付版本，不再重启（除非发现阻断问题）**。真实数据由用户实时写入 709→可能更多，计数不作固定常量。
+- **22:41–22:50 历史只读快照（已被最终重启取代；仅时点参考）**：后端 PID 1452（21:51:27 启动）时 `/api/stats` total 709 / works 3,708（pixiv 679 + twitter 29 + xiaohongshu 1；插画师 679 / 游戏·资讯 1 / 未分类 29）；`/api/following` 3,184（待采集 2,476 / 已入档 708 / 抓取失败 78，updated 22:41:39）；`/api/folders` 39 节点、39/39 带 color、8 个设色；`/api/eagle/folders` available=true、total=860（只读不写）。当时桌面 Qt 39164（22:40:13 启动）于 22:43:32 `qt window closed rc=0` 退出；22:50 复核无 Qt 进程，后端 PID 1452 仍健康（22:50:11 last_tick）。
+- **docs-qa 本轮实际范围与边界**：只读 GET + 文档落盘；未写真实 `data/`/Eagle、未触发真实抓取/登录/同步/目录颜色 PATCH/收藏夹删除/重新抓取；未重启/停止真实服务或 Qt。未做独立 UI 自动化或真实 Qt 窗口操作/截图（本轮 QA 在 delegated 任务中尝试 CUA 读取真实窗口时被 `APP_APPROVAL_UNAVAILABLE` 拒绝，未绕过）。最终原生窗口存在性由 Lead 截图确认、docs-qa 仅只读核对进程/health，不等于真实交互逐项验收。**QA 终版取证时点**：23:02/23:04 无桌面 Qt 进程、后端 PID 1452、709 位、generated_at 22:31:25；之后 23:07/23:08 最终重启为 21800/6612。**网络边界**：真实网络登录、真实平台抓取/限速链路未真验；FxTwitter 上游限流已加熔断和 Jina 兜底，但 NINE/kanine41 仍可能失败。
+
+### 15.3 22:30 后落盘功能与证据索引
+
+- **详情 Eagle 画廊直读**：新 `app/eagle_media.py`；`GET /api/eagle/folders/<id>/works` 只读列文件夹作品，`GET /api/eagle/media/<item_id>?kind=thumb|...` 直读（HEAD/Range），`GET /api/artists/<id>?include_eagle_works=1` 带 `eagle_works`；`qt_app/widgets/artist_dialog.py` 中栏优先显示相册（`(source, album_id)` 默认折叠、可展开、来源切换、Eagle 不可用/为空回退爬虫作品/代表作）。真实只读 Lead 冒烟砂锅鱼头 16 张缩略图/原图 HEAD 200；唯一真实 Eagle 写入是 Lead 手动绑定可乐米mi（`MXTL0UGKE5XPQ`，`eagle_works=149`，旧 154 本地爬虫图保留）。owner `tools/test_qt_eagle_gallery.py` 178/0（22:02:49）；QA 中间 E 12/0、I 20/0；真实截图见 `app/screenshots/qt/round31/lead_real_eagle_gallery_1440.png`（22:09:38）与 `app/screenshots/qt/eagle-gallery/real_22334948_*_readonly.png`（22:27:31/35，owner 只读）。
+- **大师评级**：详情独立标记「收藏/置顶/大师评级」；`PATCH /api/artists/<id>` 接受 `is_master`；首页「大师评级」筛选行；`tools/test_qt_master_filter.py`（22:03:43）与 QA `_nfqa_round32_master.log`（22:09:55，Lead 口径 44/0；截图 `round31-qa/R32_master_*.png`）；QA 后端隔离 I 20/0（22:01:56）。
+- **封面瀑布流**：`qt_app/widgets/artist_grid.py` 默认按自然宽高比 justified rows（`MOSAIC_MAX_ROWS=3`）；宽高缺失/旧数据回退六格；`cover_works` 优先；缩放/滚动保留；`tools/test_qt_card_mosaic.py`（22:23:25）、`app/screenshots/qt/round31-appui/mosaic_covers_1440.png` / `_2560.png`；QA `_nfqa_round32_mosaic.log` 22:23:12 59 项（中间，后续 22:27:42 复跑）；截图 `R32_cover_mosaic_1020/1440_*.png`。真实截图 `app/screenshots/qt/round31/lead_main_21xx_1440.png`（22:26:11，791,694 B）。
+- **收藏夹分隔条拉伸**：`qt_app/pages/artists_page.py` `_RailResizeHandle`（`railResizeHandle`，14px；默认 252、220–420、≤35% 页宽；`QSettings artists/railWidth`；双击复位；缩窗只钳制不改保存值）；owner `tools/test_qt_rail_resize.py` + `data/logs/_nfqa_owner_rail_resize3.log` 39 checks PASS（21:55:13）。
+- **目录颜色**：`app/folders.py`/`server.py` `folder.color` GET/PATCH（合法色/空值清除/非法 400/原子写/备份）；`folder_rail.py` 目录右键「指定颜色」/清除+行着色；画师卡颜色菜单/色条已移除，`artists.color` 仅保留兼容。docs-qa 22:41/22:50 只读 39/39 带 color、8 个非空；写操作只由 QA/Fake/隔离验证（QA C 33/0、G 112/0 等中间口径，终版见报告）。
+- **960 抓取自动展开/上浮进度条**：抓取开始/轮询自动展开底部「爬虫与图片管理」并保留上浮进度条，用户手动收起后仍可见；自动展开由 cate-frontend 落盘、以 QA/Lead 复验为准。`data/logs/_task43_progress_regress.log`（22:19:05）、`app/screenshots/qt/round31-appui/progress_960*.png`（22:19:04–05）为 owner 证据；docs-qa 未做真实抓取验证。
+- **爬虫直传 Eagle**：`app/crawler.py` 经 `eagle_media.upload_crawler_works` 上传；成功清理新本地图、作品图 URL 改 `/api/eagle/media/<item_id>?kind=...`；未关联 400 `eagle_folder_missing`；失败/异常保留旧 works/旧图、清理新增临时图并报错；旧本地图/已有 `eagle_item_id` http(s) 不重复上传。真实 8788 未由 docs-qa 触发抓取/写入；qa/owner 以隔离验证。
+- **全站 2.0s 限速/串行**：新 `app/crawl_policy.py`；默认 2.0s、`ARTIST_COLLECTOR_CRAWL_INTERVAL` 覆盖（非法回退 2.0；≤0 关闭；loopback 不等待）；爬虫单 worker；米画师/微博 `_DOWNLOAD_WORKERS=1`；importers Pixiv 详情串行。owner `tools/test_crawl_policy_links.py` 14/14，回归合计 85/85（owner 口径，docs-qa 未独立复跑）；最终后端 21800 已于 23:07:43 重启并加载最新代码；真实公网抓取/限速链路仍未真验（**21:52 后未再由 QA/Lead 发起真实 Pixiv 抓取**）。
+- **X 关联链接只读**：`app/crawl_links.py` + `data/crawler/profiles/<artist_id>.json` sidecar；`GET /api/artists/<id>` 顶层 `linked_accounts`（无/损坏 `[]`，列表不返回；`crawl_artist` 非空才带）；只读不自动抓取/合并/改 curated，无合并 UI/清理。owner 证据 14/14 + 85/85；未做真实 X 抓取验证。
+- **代表作预览压缩**：3281 文件中压缩 3225、跳过 56（not_smaller 33 + format_or_small 23）；8,931,507,753 → 1,815,285,292 B（-79.68%）；最长边 1600、JPEG q85；离线工具一次执行结果，未由 docs-qa 重跑，不代表实时自动压缩。
+
+### 15.4 owner / QA 证据使用规则与未覆盖
+
+- **数字归属**：QA 独立矩阵（A/B、C、D、E、F、G、H、I 等）与 owner 自测（Eagle gallery 178/0、rail 39、crawl links 85/85、Qt 旧套件等）分列；`data/logs/_nfqa_*` 中 10/2、45/4 等是中间失败/待修复口径，最终以 `data/logs/qa_round31.md` 为准，不把中间红/绿混写为终版。
+- **未验证/待用户或 Lead 实体冒烟**：真实目录颜色 PATCH 与重启保留；真实收藏夹删除/重命名迁移；真实重新抓取（爬虫直传 Eagle 写路径）；真实 2.0s 限速与真实公网抓取链路生效；真实 X 抓取 `linked_accounts` 落盘；真实最新 Qt 最终重启后的实际交互（瀑布流/分隔条/960 自动展开/大师筛选/Eagle 画廊）——仅由 Lead 最终截图与 docs-qa 只读核对进程/health 确认窗口存在，未做实体人工逐项点击；真实登录采集/同步/DSH 重跑。**QA 报告 §5.3 明确未独立验证**：真实账号登录、真实 Eagle 写/解绑/同步、真实平台抓取、task-55 全局限速/X 关联链接、Eagle 画廊 UI 及 22:59 后新增项、DSH 实际重抽；最终桌面 Qt 在 QA 取证时点尚未启动（39164 于 22:43:32 关闭）。**网络边界**：真实网络登录/真实平台抓取限速链路未真验；FxTwitter 上游限流已加熔断和 Jina 兜底，但 NINE/kanine41 仍可能失败。**最终运行态**：后端 PID 21800、Qt PID 6612；真实数据由用户实时写入 709→可能更多。docs-qa 未执行任何真实写。
+- **已知取舍/风险**：瀑布流在封面宽高缺失/旧数据时回退六格（不是缺陷隐瞒）；drag clamp one-shot 边界在 QA 中间 H 45/4 中出现（P2，app-ui 已修，QA 22:59:20 复跑 49/0）；真实 Eagle 只读依赖本机 Eagle 运行（`available` 可随 Eagle 启动状态变化，22:41 只读为 true）；旧 `data/logs` 全部为私有证据。
+- **旧命令不可对本轮误用**：`tools/verify_following.py`、`tools/final_verify.py`、`tools/test_following.py` 的旧 Web 口径/旧数字（1218/1218、166/166、934/0）均非 Round 31 Qtv 验收结果，README 已标历史；本轮 QA 回归应以其最终报告命令为准。
+- **历史保留**：Round 31 中期回归 23/33 与 10 红灯（§14.3）、Round 28 QA 95/95 与 R10 21/21、Round 27 95/95 等均保留；不因本轮新结论删除/覆盖历史。
+
+### 15.5 docs-qa 本轮文档改动与边界
+
+- 改动：`README.md`（顶部 Round 31 收尾/进程快照与历史标注、§4.1/4.4/4.5、§11、§12 索引、新增 Round 31 收尾验收入口）、`docs/architecture.md`（顶部、§5.2、§9.2、§9.4、§7、§14、新增 §15）、`docs/manual-test.md`（顶部、新增 §11 手工模板）、`docs/qt-verification.md`（顶部、§14 标历史、新增本节 §15）、`docs/round31-notes.md`（工作底稿；状态同步）。临时补丁脚本 `docs/_round32_*_patch.py` 执行后删除。
+- 未改：`data/logs/qa_round31.md`（QA 主写）、`docs/qt-requirements-audit.md`（QA 主写）、产品源码、tests、真实 `data/**`、Eagle、Chrome 扩展。docs-qa 未重启/停止真实服务或 Qt；22:43:32 的 Qt 关闭是用户/外部操作，不是 docs-qa 操作。

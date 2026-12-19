@@ -12,9 +12,9 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +27,11 @@ try:  # server.py 通常把 app/ 加入 sys.path 后 `import importers`；包方
     import crawler_auth as _crawler_auth
 except ImportError:  # pragma: no cover - 取决于启动方式
     from app import crawler_auth as _crawler_auth
+
+try:  # task-55：全站最小请求间隔
+    import crawl_policy as _crawl_policy
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawl_policy as _crawl_policy
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -471,6 +476,7 @@ def _download_image(session, url, dest_dir, base, media_dir, referer=None, heade
         if auth_headers.get("Cookie"):
             req_headers["Cookie"] = auth_headers["Cookie"]
     try:
+        _crawl_policy.wait_for_slot(url)
         response = session.get(url, headers=req_headers, timeout=timeout, stream=True, allow_redirects=True)
     except requests.Timeout:
         raise ImportFailure("image_failed", "图片下载超时，请稍后重试。", status=422)
@@ -578,6 +584,7 @@ def _pixiv_json(session, url, timeout=(10, 25)):
     _need_requests()
     auth_headers = _crawler_auth.get_headers("pixiv")
     try:
+        _crawl_policy.wait_for_slot(url)
         response = session.get(url, headers=auth_headers, timeout=timeout)
     except requests.Timeout:
         raise ImportFailure("fetch_failed", "连接 Pixiv 超时，请检查网络后重试。", status=422)
@@ -607,6 +614,7 @@ def _pixiv_json(session, url, timeout=(10, 25)):
 def _fetch_pixiv_work(session, illust_id, timeout=(8, 22), headers=None):
     req_headers = _crawler_auth.get_headers("pixiv", headers)
     try:
+        _crawl_policy.wait_for_slot("https://www.pixiv.net/ajax/illust/%s?lang=zh" % illust_id)
         response = session.get(
             "https://www.pixiv.net/ajax/illust/%s?lang=zh" % illust_id,
             headers=req_headers,
@@ -686,12 +694,14 @@ def _proxy_map():
     return proxies
 
 
-def _twitter_json(session, url, headers, proxies, timeout):
+def _twitter_json(session, url, headers, proxies, timeout, attempts=4, backoff_base=1.2):
     """请求 FxTwitter JSON 接口，返回 (http_status, payload)。网络错误自动重试。"""
     _need_requests()
     last_error = "unknown"
-    for attempt in range(4):
+    total = max(1, int(attempts))
+    for attempt in range(total):
         try:
+            _crawl_policy.wait_for_slot(url)
             response = session.get(
                 url, headers=headers, proxies=proxies or None, timeout=timeout, allow_redirects=True
             )
@@ -714,10 +724,10 @@ def _twitter_json(session, url, headers, proxies, timeout):
                 return response.status_code, None
             else:
                 last_error = "HTTP %s" % response.status_code
-        if attempt < 3:
+        if attempt < total - 1:
             # FxTwitter 的 /statuses 接口偶尔会连续返回 500（通常十几秒内恢复），
             # 因此多给一次重试，并逐步拉长退避。
-            time.sleep(1.2 + attempt * 1.2)
+            time.sleep(backoff_base + attempt * backoff_base)
     raise ImportFailure(
         "fetch_failed",
         "访问 X/Twitter 接口失败（%s）。请确认网络与系统代理已开启后重试。" % last_error,
@@ -725,17 +735,50 @@ def _twitter_json(session, url, headers, proxies, timeout):
     )
 
 
-def _twitter_via_jina(api_url, proxies, timeout=(10, 30)):
+# FxTwitter 在出口 IP 被限流时会把失败伪装成 404/500，且每次响应要 5–6 秒。
+# 一个账号失败后，对同一进程内后续账号暂时跳过直连，直接走 Jina 备用通道；
+# 一段时间后自动重试直连。这样批量预览不会每个账号都先白等数次超时。
+_FX_DIRECT_COOLDOWN = 300.0
+_FX_STATE_LOCK = threading.Lock()
+_FX_DIRECT_STATE = {"blocked_until": 0.0, "failures": 0}
+
+
+def _fx_direct_available() -> bool:
+    with _FX_STATE_LOCK:
+        return time.monotonic() >= _FX_DIRECT_STATE["blocked_until"]
+
+
+def _fx_direct_note(success: bool) -> None:
+    with _FX_STATE_LOCK:
+        if success:
+            _FX_DIRECT_STATE["blocked_until"] = 0.0
+            _FX_DIRECT_STATE["failures"] = 0
+        else:
+            _FX_DIRECT_STATE["failures"] += 1
+            _FX_DIRECT_STATE["blocked_until"] = time.monotonic() + _FX_DIRECT_COOLDOWN
+
+
+def _twitter_direct_reset() -> None:
+    """测试辅助：清除 FxTwitter 直连熔断状态。"""
+    with _FX_STATE_LOCK:
+        _FX_DIRECT_STATE["blocked_until"] = 0.0
+        _FX_DIRECT_STATE["failures"] = 0
+
+
+def _twitter_via_jina(api_url, proxies, timeout=(10, 30), allow_error_codes=()):
     """经由 r.jina.ai 读取 FxTwitter JSON，作为官方接口被限流时的兜底。
 
-    FxTwitter 在同一网络出口访问多了会返回 404/500。Jina Reader 从另一出口
-    抓取同一 URL，并把原始 JSON 放在 Markdown 正文里。
+    FxTwitter 在同一网络出口访问多了会返回 404/500（甚至把限流伪装成 404）。
+    Jina Reader 从另一出口抓取同一 URL，并把原始 JSON 放在 Markdown 正文里。
+    ``allow_error_codes`` 允许调用方拿到上游的 404 等 JSON，用于区分“确认不存在”
+    与“直连被限流/备用通道也失败”。
     """
     _need_requests()
     reader_url = "https://r.jina.ai/" + api_url
     headers = {"User-Agent": UA, "Accept": "text/plain"}
     for attempt in range(2):
         try:
+            _crawl_policy.wait_for_slot(reader_url)
             response = requests.get(
                 reader_url, headers=headers, proxies=proxies or None, timeout=timeout, allow_redirects=True
             )
@@ -752,8 +795,10 @@ def _twitter_via_jina(api_url, proxies, timeout=(10, 30)):
                     payload, _ = json.JSONDecoder().raw_decode(text[start:])
                 except ValueError:
                     payload = None
-                if isinstance(payload, dict) and payload.get("code") in (None, 200):
-                    return payload
+                if isinstance(payload, dict):
+                    code = payload.get("code")
+                    if code in (None, 200) or code in (allow_error_codes or ()):
+                        return payload
         if attempt == 0:
             time.sleep(1.2)
     return None
@@ -782,20 +827,36 @@ def _fetch_twitter(target, media_dir, timeout=(10, 25)):
     try:
         profile_url = "https://api.fxtwitter.com/2/profile/%s" % urllib.parse.quote(handle)
         p_status, p_payload = 0, None
-        try:
-            p_status, p_payload = _twitter_json(session, profile_url, _TWITTER_FX_HEADERS, proxies, timeout)
-        except ImportFailure:
-            p_status, p_payload = 0, None
-        if p_status != 200 or not isinstance(p_payload, dict):
-            jina_profile = _twitter_via_jina(profile_url, proxies, timeout)
-            if isinstance(jina_profile, dict) and jina_profile.get("user"):
+        jina_profile = None
+        if _fx_direct_available():
+            try:
+                p_status, p_payload = _twitter_json(
+                    session, profile_url, _TWITTER_FX_HEADERS, proxies, (4, 9), attempts=1
+                )
+            except ImportFailure:
+                p_status, p_payload = 0, None
+            if p_status == 200 and isinstance(p_payload, dict) and isinstance(p_payload.get("user"), dict):
+                _fx_direct_note(True)
+            elif p_status not in (401, 403):
+                _fx_direct_note(False)
+        if p_status != 200 or not isinstance(p_payload, dict) or not isinstance(p_payload.get("user"), dict):
+            jina_profile = _twitter_via_jina(profile_url, proxies, timeout, allow_error_codes=(404,))
+            if isinstance(jina_profile, dict) and isinstance(jina_profile.get("user"), dict):
                 p_status, p_payload = 200, jina_profile
-        if p_status == 404:
-            raise ImportFailure(
-                "not_found",
-                "未找到该 X/Twitter 账号，请确认用户名是否正确（账号可能已改名、停用或受限）。",
-                status=404,
-            )
+            elif p_status == 404 and isinstance(jina_profile, dict) and jina_profile.get("code") == 404:
+                raise ImportFailure(
+                    "not_found",
+                    "未找到该 X/Twitter 账号，请确认用户名是否正确（账号可能已改名、停用或受限）。",
+                    status=404,
+                )
+            elif p_status in (401, 403):
+                raise ImportFailure("private_account", "该 X/Twitter 账号限制了公开访问，无法读取主页资料。", status=422)
+            else:
+                raise ImportFailure(
+                    "fetch_failed",
+                    "访问 X/Twitter 暂时失败（接口限流或网络不可用，已自动切换备用通道）。请稍后重试。",
+                    status=422,
+                )
         if p_status in (401, 403):
             raise ImportFailure("private_account", "该 X/Twitter 账号限制了公开访问，无法读取主页资料。", status=422)
         user = p_payload.get("user") if isinstance(p_payload, dict) else None
@@ -805,31 +866,31 @@ def _fetch_twitter(target, media_dir, timeout=(10, 25)):
             raise ImportFailure("private_account", "该 X/Twitter 账号已设为私密，无法获取公开作品。", status=422)
 
         statuses_url = "https://api.fxtwitter.com/2/profile/%s/statuses?count=20" % urllib.parse.quote(handle)
-        # /statuses 接口对 FxTwitter 自己的 UA 更常返回 500，优先用浏览器 UA，
-        # 失败后再回退到 FxTwitter UA。
+        # /statuses 接口对 FxTwitter 自己的 UA 更常返回 500，优先用浏览器 UA。
+        # 直连一旦被限流会立刻熔断，不再对每个账号反复重试；直接改走备用通道。
         s_status, s_payload = 0, None
-        try:
-            s_status, s_payload = _twitter_json(session, statuses_url, _TWITTER_BROWSER_HEADERS, proxies, timeout)
-        except ImportFailure:
-            s_status, s_payload = 0, None
-        if s_status in (401, 403):
-            raise ImportFailure("private_account", "该 X/Twitter 账号限制了公开访问，无法读取公开推文。", status=422)
-        if s_status != 200 or not isinstance(s_payload, dict):
+        if _fx_direct_available():
             try:
-                s_status, s_payload = _twitter_json(session, statuses_url, _TWITTER_FX_HEADERS, proxies, timeout)
+                s_status, s_payload = _twitter_json(
+                    session, statuses_url, _TWITTER_BROWSER_HEADERS, proxies, (4, 9), attempts=1
+                )
             except ImportFailure:
                 s_status, s_payload = 0, None
+            if s_status == 200 and isinstance(s_payload, dict) and isinstance(s_payload.get("results"), list):
+                _fx_direct_note(True)
+            elif s_status not in (401, 403):
+                _fx_direct_note(False)
         if s_status in (401, 403):
             raise ImportFailure("private_account", "该 X/Twitter 账号限制了公开访问，无法读取公开推文。", status=422)
-        # 直连 FxTwitter 持续 5xx/404 时，经 Jina Reader 从其他出口读取同一时间线。
-        if s_status != 200 or not isinstance(s_payload, dict):
+        # 直连 FxTwitter 被限流/5xx/404 时，经 Jina Reader 从其他出口读取同一时间线。
+        if s_status != 200 or not isinstance(s_payload, dict) or not isinstance(s_payload.get("results"), list):
             jina_payload = _twitter_via_jina(statuses_url, proxies, timeout)
             if isinstance(jina_payload, dict) and isinstance(jina_payload.get("results"), list):
                 s_status, s_payload = 200, jina_payload
         if s_status != 200 or not isinstance(s_payload, dict):
             raise ImportFailure(
                 "fetch_failed",
-                "未能获取该账号的公开推文（Twitter 接口暂时限流）。请稍等一两分钟再试，或先使用 Pixiv 主页链接。",
+                "未能获取该账号的公开推文（X/Twitter 接口暂时限流，备用通道也繁忙）。请稍等一两分钟再试。",
                 status=422,
             )
         results = s_payload.get("results")
@@ -838,12 +899,14 @@ def _fetch_twitter(target, media_dir, timeout=(10, 25)):
 
         candidates = []
         seen_tweets = set()
+        authored_items = 0
         for item in results:
             if not isinstance(item, dict):
                 continue
             author = item.get("author") if isinstance(item.get("author"), dict) else {}
             if str(author.get("screen_name") or "").strip().casefold() != handle.casefold():
                 continue  # 跳过转推/他人内容
+            authored_items += 1
             if item.get("replying_to"):
                 continue
             if item.get("possibly_sensitive"):
@@ -910,9 +973,12 @@ def _fetch_twitter(target, media_dir, timeout=(10, 25)):
                 used_tags.extend(_twitter_hashtags(text))
 
         if not works:
+            # FxTwitter 在限流/上游异常时可能返回空列表、全局混合时间线或残缺数据；
+            # 不能把这些情况误报成“该账号没有原创图片”。
             raise ImportFailure(
-                "no_preview",
-                "该 X/Twitter 账号近期没有可用的原创图片推文（已过滤转推、回复与敏感内容），暂时无法生成预览图。",
+                "fetch_failed",
+                "未能获取该 X/Twitter 账号的可用图片预览（X/Twitter 接口暂时限流或返回数据不完整）。"
+                "已跳过重复慢重试，请稍后再试。",
                 status=422,
             )
 
@@ -1056,16 +1122,14 @@ def _fetch_pixiv(target, media_dir, timeout=(10, 25), safe_mode=None):
                             id_map[str(work_id)] = True
         ids = list(id_map.keys())[:24]
         details = []
-        if ids:
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                futures = {pool.submit(_fetch_pixiv_work, session, work_id, timeout): work_id for work_id in ids}
-                for future in as_completed(futures):
-                    try:
-                        body = future.result()
-                    except Exception:
-                        body = None
-                    if isinstance(body, dict):
-                        details.append(body)
+        # task-55：Pixiv 详情串行请求，配合全局最小间隔避免并发触发限流。
+        for work_id in ids:
+            try:
+                body = _fetch_pixiv_work(session, work_id, timeout)
+            except Exception:
+                body = None
+            if isinstance(body, dict):
+                details.append(body)
         # safe_mode=True：只保留全年龄、非敏感标题/标签的作品；
         # safe_mode=False：不过滤 xRestrict/R18/敏感词，保留全部作品（含限制级）。
         eligible = []
@@ -1394,11 +1458,13 @@ def _fetch_xhs_once(target, media_dir, timeout=(10, 25)):
                 urllib.parse.quote(token, safe=""), urllib.parse.quote(source, safe="")
             )
 
+        _crawl_policy.wait_for_slot("https://www.xiaohongshu.com/explore")
         explore = session.get("https://www.xiaohongshu.com/explore", timeout=timeout, allow_redirects=True)
         if explore.status_code != 200:
             raise ImportFailure("fetch_failed", "访问小红书失败（HTTP %s），请稍后重试。" % explore.status_code, status=422)
         # 让匿名会话 cookie 生效并保持低频
         time.sleep(1.1 + (int(time.time() * 1000) % 500) / 1000.0)
+        _crawl_policy.wait_for_slot(profile_url)
         profile = session.get(
             profile_url,
             headers={

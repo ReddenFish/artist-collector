@@ -35,6 +35,11 @@ from typing import Any, Optional
 
 import requests
 
+try:  # task-55：全站最小请求间隔
+    import crawl_policy as _crawl_policy
+except ImportError:  # pragma: no cover - 包方式导入
+    from app import crawl_policy as _crawl_policy
+
 PLATFORM = "xiaohongshu"
 SOURCE_LABEL = "小红书"
 MAX_WORKS_CAP = 500
@@ -659,6 +664,7 @@ def _fetch_note(target: _Target) -> tuple[Mapping[str, Any], str, str]:
             # 全新 Session，不读取浏览器 Cookie/凭据；只由服务器在本会话内下发匿名 Cookie。
             session.cookies.clear()
             try:
+                _crawl_policy.wait_for_slot(target.fetch_url)
                 response = session.get(
                     target.fetch_url,
                     headers=dict(_HTML_HEADERS),
@@ -1105,6 +1111,7 @@ def _download_image(url: str, dest_dir: Path, stem: str) -> str:
             session = requests.Session()
             session.cookies.clear()
             try:
+                _crawl_policy.wait_for_slot(url)
                 response = session.get(
                     url,
                     headers=dict(_IMAGE_HEADERS),

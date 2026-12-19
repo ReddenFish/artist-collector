@@ -745,6 +745,9 @@ class FollowingRow(QFrame):
             self.refresh_btn.setEnabled(idle)
             if e.get("preview_error"):
                 tip = "上次抓取失败，点击重试；未入档会先自动建档，失败会保留原有预览。"
+            elif not e.get("in_archive"):
+                tip = ("更新预览图与信息：单行更新会先自动加入档案，再抓取最新作品预览；"
+                       "每批最多 4 位顺序执行，失败保留原有预览。")
             else:
                 tip = "更新预览图：每批最多 4 位顺序执行；未入档会先自动建档，失败保留原有预览。"
             note = str(e.get("preview_note") or "")

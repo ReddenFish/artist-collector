@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""task-27: embedded/shown ImageViewer + visible prev/next buttons regression.
+"""task-44: centred-panel-ready ImageViewer + floating arrows + dual close buttons regression.
 
 Runs fully offscreen against the REAL viewer widget and real local crawler image
 files (data/crawler/works/pixiv_22334948.json, read-only). The shell is a small
@@ -9,8 +9,9 @@ fake QWidget with the same overlay-host contract as qt_app.shell.MainWindow
 
 Evidence:
   tools/_probe/qt_viewer/embed/results.json
-  app/screenshots/qt/viewer_embedded_1440.png   (1440x900, index 2, both buttons on)
-  app/screenshots/qt/viewer_embedded_960.png    (960x700, index 0, prev disabled/visible)
+  app/screenshots/qt/viewer_panel_1440.png   (1440x900, index 2, floating arrows on)
+  app/screenshots/qt/viewer_panel_1920.png   (1920x1080, index 1, floating arrows on)
+  app/screenshots/qt/viewer_embedded_960.png (960x700, index 0, disabled left arrow visible)
 No real data / Eagle / DB / running service is touched.
 """
 from __future__ import annotations
@@ -38,7 +39,7 @@ if str(ROOT) not in sys.path:
 from PyQt5.QtCore import QPoint, QRect, QSize, QTimer, Qt  # noqa: E402
 from PyQt5.QtGui import QColor, QFont, QPainter  # noqa: E402
 from PyQt5.QtTest import QTest  # noqa: E402
-from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QVBoxLayout, QWidget  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QVBoxLayout, QWidget  # noqa: E402
 
 from qt_app.api import ApiClient  # noqa: E402
 from qt_app.images import ImageStore  # noqa: E402
@@ -102,6 +103,71 @@ def focus_snapshot(dlg):
         "objectName": (fw.objectName() if fw is not None else None),
         "inside": bool(inside),
     }
+
+
+def layout_metrics(dlg):
+    """Dialog-relative rectangles (x, y, w, h) used by the layout assertions."""
+    def _r(widget):
+        r = rect_in(widget, dlg)
+        return [r.x(), r.y(), r.width(), r.height()]
+
+    return {
+        "dialog": [dlg.width(), dlg.height()],
+        "header": _r(dlg._header),
+        "stage": _r(dlg._stage),
+        "media_stack": _r(dlg._media_stack),
+        "prev": _r(dlg._prev_btn),
+        "next": _r(dlg._next_btn),
+        "close_left": _r(dlg._close_left_btn),
+        "close_right": _r(dlg._close_btn),
+        "zoom_bar": _r(dlg._zoom_bar),
+        "title": _r(dlg._title_label),
+        "bottom": _r(dlg._bottom),
+        "strip": _r(dlg._strip),
+    }
+
+
+def check_floating_layout(tag, dlg, both_enabled=True):
+    """Assert the task-44 layout contract for one panel size; returns metrics."""
+    m = layout_metrics(dlg)
+    r = {k: QRect(*v) for k, v in m.items() if isinstance(v, list) and len(v) == 4}
+    p, n = r["prev"], r["next"]
+    stage, header = r["stage"], r["header"]
+    cl, cr = r["close_left"], r["close_right"]
+    title, zoom = r["title"], r["zoom_bar"]
+    bottom, strip = r["bottom"], r["strip"]
+
+    check(tag + ": floating prev/next are 46x46 circle arrows inside stage side edges, vertically centred",
+          dlg._prev_btn.isVisible() and dlg._next_btn.isVisible()
+          and p.width() == 46 and p.height() == 46 and n.width() == 46 and n.height() == 46
+          and stage.left() < p.left() and p.right() < stage.left() + 80
+          and stage.right() - 80 < n.left() and n.right() < stage.right()
+          and abs(p.center().y() - stage.center().y()) <= 2
+          and abs(n.center().y() - stage.center().y()) <= 2,
+          m)
+    check(tag + ": arrows do not overlap header, zoom toolbar, both close buttons or bottom thumbnail strip",
+          not intersects(p, header) and not intersects(n, header)
+          and not intersects(p, zoom) and not intersects(n, zoom)
+          and not intersects(p, cl) and not intersects(p, cr)
+          and not intersects(n, cl) and not intersects(n, cr)
+          and not intersects(p, bottom) and not intersects(n, bottom)
+          and not intersects(p, strip) and not intersects(n, strip),
+          {"prev": m["prev"], "next": m["next"], "header": m["header"], "zoom": m["zoom_bar"],
+           "close_left": m["close_left"], "close_right": m["close_right"],
+           "bottom": m["bottom"], "strip": m["strip"]})
+    check(tag + ": both × close buttons visible in header at far left / far right, same height, clear of title",
+          cl.width() == 36 and cl.height() == 36 and cr.width() == 36 and cr.height() == 36
+          and header.contains(cl.topLeft()) and header.contains(cl.bottomRight())
+          and header.contains(cr.topLeft()) and header.contains(cr.bottomRight())
+          and cl.center().x() < dlg.width() * 0.2 and cr.center().x() > dlg.width() * 0.8
+          and abs(cl.center().y() - cr.center().y()) <= 2
+          and not intersects(cl, title) and not intersects(cr, title),
+          {"close_left": m["close_left"], "close_right": m["close_right"], "header": m["header"],
+           "title": m["title"], "dialog": m["dialog"]})
+    if both_enabled:
+        check(tag + ": both arrows enabled at an interior item; both remain visible",
+              dlg._prev_btn.isEnabled() and dlg._next_btn.isEnabled())
+    return m
 
 
 class FakeShell(QWidget):
@@ -296,48 +362,41 @@ def main():
     check("bottom strip is visible above the dialog bottom", dlg._strip.isVisible() and dlg._strip.height() > 40,
           {"strip_y": rect_in(dlg._strip, dlg).y(), "strip_h": dlg._strip.height()})
 
-    section("visible prev/next buttons at 1440x900 (no overlap)")
+    section("task-44 layout at 1440x900: dual close buttons + floating arrows")
     prev_b, next_b = dlg._prev_btn, dlg._next_btn
-    check("buttons exist: objectName viewerPrev/viewerNext, accessible names 上一张/下一张",
+    close_l, close_r = dlg._close_left_btn, dlg._close_btn
+    check("buttons exist: objectName viewerPrev/viewerNext, glyphs ‹ / ›, accessible names/tooltips preserved",
           prev_b.objectName() == "viewerPrev" and next_b.objectName() == "viewerNext"
-          and "上一张" in prev_b.accessibleName() and "下一张" in next_b.accessibleName(),
-          {"prev": prev_b.accessibleName(), "next": next_b.accessibleName()})
-    check("1440: both buttons visible & enabled at index 0? prev disabled, next enabled follow index",
-          prev_b.isVisible() and next_b.isVisible() and (not prev_b.isEnabled()) and next_b.isEnabled()
-          and prev_b.text() == "‹ 上一张" and next_b.text() == "下一张 ›")
-    geo = {}
-    for tag, shell, d in (("1440", shell1440, dlg),):
-        r_prev = rect_in(d._prev_btn, d)
-        r_next = rect_in(d._next_btn, d)
-        r_close = rect_in(d._close_btn, d)
-        r_stage = rect_in(d._stage, d)
-        r_media = rect_in(d._media_stack, d)
-        r_strip = rect_in(d._strip, d)
-        geo[tag] = {
-            "prev": [r_prev.x(), r_prev.y(), r_prev.width(), r_prev.height()],
-            "next": [r_next.x(), r_next.y(), r_next.width(), r_next.height()],
-            "stage": [r_stage.x(), r_stage.y(), r_stage.width(), r_stage.height()],
-            "media_stack": [r_media.x(), r_media.y(), r_media.width(), r_media.height()],
-            "close": [r_close.x(), r_close.y(), r_close.width(), r_close.height()],
-            "strip": [r_strip.x(), r_strip.y(), r_strip.width(), r_strip.height()],
-            "dialog": [d.width(), d.height()],
-        }
-        check("1440: prev/next do NOT overlap media stage / image viewport",
-              (not intersects(r_prev, r_stage)) and (not intersects(r_next, r_stage))
-              and (not intersects(r_prev, r_media)) and (not intersects(r_next, r_media)),
-              geo[tag])
-        check("1440: prev/next do NOT overlap close button; all fully inside dialog",
-              (not intersects(r_prev, r_close)) and (not intersects(r_next, r_close))
-              and d.rect().contains(r_prev) and d.rect().contains(r_next),
-              geo[tag])
-        check("1440: prev/next do NOT overlap thumbnail strip; both stay >= 32px tall & inside bottom row",
-              (not intersects(r_prev, r_strip)) and (not intersects(r_next, r_strip))
-              and r_prev.height() >= 32 and r_next.height() >= 32
-              and r_prev.bottom() <= r_strip.top() and r_next.bottom() <= r_strip.top(),
-              geo[tag])
-        check("1440: prev/next are in bottom caption row (parent is _bottom), close button unaffected",
-              d._prev_btn.parent() is d._bottom and d._next_btn.parent() is d._bottom and r_close.width() == 36,
-              geo[tag])
+          and prev_b.text() == "‹" and next_b.text() == "›"
+          and "上一张" in prev_b.accessibleName() and "下一张" in next_b.accessibleName()
+          # at index 0 prev is disabled and its tooltip explains the boundary;
+          # its ← keyboard hint must return once it becomes enabled (checked at idx 2).
+          and ((prev_b.isEnabled() and "←" in prev_b.toolTip())
+               or ((not prev_b.isEnabled()) and prev_b.toolTip() == "已经是第一张"))
+          and "→" in next_b.toolTip() and next_b.isEnabled(),
+          {"prev": (prev_b.text(), prev_b.accessibleName(), prev_b.toolTip()),
+           "next": (next_b.text(), next_b.accessibleName(), next_b.toolTip())})
+    check("dual close buttons: viewerCloseLeft + viewerClose both ×, tooltip/accessible names, both visible",
+          close_l.objectName() == "viewerCloseLeft" and close_r.objectName() == "viewerClose"
+          and close_l.text() == "×" and close_r.text() == "×"
+          and close_l.toolTip() == "关闭 (Esc)" and close_r.toolTip() == "关闭 (Esc)"
+          and "关闭" in close_l.accessibleName() and "关闭" in close_r.accessibleName()
+          and close_l.isVisible() and close_r.isVisible()
+          and close_l is not close_r,
+          {"left": (close_l.objectName(), close_l.text(), close_l.toolTip(), close_l.accessibleName()),
+           "right": (close_r.objectName(), close_r.text(), close_r.toolTip(), close_r.accessibleName())})
+    check("floating arrows are children of the media stack (over stage), not bottom caption row",
+          prev_b.parent() is dlg._media_stack and next_b.parent() is dlg._media_stack
+          and not dlg._bottom.isAncestorOf(prev_b) and not dlg._bottom.isAncestorOf(next_b),
+          {"prev_parent": prev_b.parent().objectName(), "next_parent": next_b.parent().objectName()})
+    bottom_qpush = [b for b in dlg._bottom.findChildren(QPushButton)]
+    check("bottom caption row has no legacy prev/next text buttons, no leftover button placeholder",
+          bottom_qpush == [] and prev_b.text() == "‹" and next_b.text() == "›"
+          and dlg._strip_title.text() == "鸟瞰图" and dlg._strip.isVisible(),
+          {"bottom_qpushbuttons": [b.objectName() for b in bottom_qpush]})
+    check("1440 index 0: prev disabled but visible, next enabled; boundary semantics preserved",
+          prev_b.isVisible() and next_b.isVisible() and (not prev_b.isEnabled()) and next_b.isEnabled())
+    geo = {"1440": check_floating_layout("1440", dlg, both_enabled=False)}
 
     section("button click / keyboard / boundary state / focus")
     check("index 0: prev disabled, next enabled", (not prev_b.isEnabled()) and next_b.isEnabled())
@@ -416,25 +475,27 @@ def main():
           and prev_b.isEnabled() and next_b.isEnabled() and closed == [] and finished == [],
           {"closed": closed, "finished": finished, "geom": (dlg.width(), dlg.height())})
 
-    section("1440 screenshot evidence (index 2, both nav buttons enabled)")
+    section("1440 screenshot evidence (index 2, both floating arrows enabled, dual close buttons)")
     dlg.go_to(2)
     wait_until(app, lambda: dlg.current_index() == 2 and dlg.is_image_loaded(), 20, "idx2 loaded for 1440 shot")
     wait_until(app, lambda: dlg.loaded_thumbnail_count() >= 4, 15, "thumbs for 1440 shot")
     pump(app, 0.45)
-    # Re-assert no overlap in the screenshot state as well.
-    r_prev = rect_in(prev_b, dlg); r_next = rect_in(next_b, dlg)
-    r_stage = rect_in(dlg._stage, dlg); r_close = rect_in(dlg._close_btn, dlg)
-    check("1440 screenshot state: buttons visible, enabled, no overlap stage/close",
-          prev_b.isVisible() and next_b.isVisible() and prev_b.isEnabled() and next_b.isEnabled()
-          and not intersects(r_prev, r_stage) and not intersects(r_next, r_stage)
-          and not intersects(r_prev, r_close) and not intersects(r_next, r_close),
-          {"prev": [r_prev.x(), r_prev.y(), r_prev.width(), r_prev.height()],
-           "next": [r_next.x(), r_next.y(), r_next.width(), r_next.height()]})
-    shot1440 = SHOTS / "viewer_embedded_1440.png"
+    check("idx2: both floating arrows enabled with ←/→ tooltips restored",
+          prev_b.isEnabled() and next_b.isEnabled() and "←" in prev_b.toolTip() and "→" in next_b.toolTip(),
+          {"prev_tip": prev_b.toolTip(), "next_tip": next_b.toolTip()})
+    m1440 = check_floating_layout("1440 screenshot state", dlg, both_enabled=True)
+    geo["1440_shot"] = m1440
+    # FakeShell fills the whole 1440x900 host (panel-only viewer test). Keep
+    # these synthetic-host screenshots in the probe directory: the public
+    # viewer_panel_*.png / viewer_embedded_*.png files now belong to the real
+    # MainWindow suite (tools/test_qt_image_viewer_shell.py).
+    shot1440 = OUT / "viewer_panel_1440_fakehost.png"
     pm1440 = shell1440.grab()
     ok1440 = pm1440.save(str(shot1440))
-    check("viewer_embedded_1440.png saved at 1440x900",
-          ok1440 and shot1440.exists() and pm1440.width() == 1440 and pm1440.height() == 900,
+    ok1440_alias = pm1440.save(str(OUT / "viewer_embedded_1440_fakehost.png"))
+    check("fake-host 1440x900 screenshot saved (viewer_panel_1440_fakehost.png; real-shell screenshots live in shell suite)",
+          ok1440 and ok1440_alias and shot1440.exists() and pm1440.width() == 1440 and pm1440.height() == 900
+          and (OUT / "viewer_embedded_1440_fakehost.png").exists(),
           {"path": str(shot1440), "size": [pm1440.width(), pm1440.height()], "bytes": shot1440.stat().st_size if shot1440.exists() else 0})
 
     section("Esc while embedded: closes once, releases filter/resources, restores old underlay")
@@ -453,7 +514,7 @@ def main():
     pump(app, 0.35)
     check("closed emitted exactly once even after event loop settles", len(closed) == closed_before + 1 and len(finished) == finished_before + 1)
 
-    section("960x700 embedded: buttons visible, not covering image/close, boundary state")
+    section("960x700 embedded: floating arrows over stage sides, dual close buttons, boundary state")
     shell960 = FakeShell(960, 700)
     shell960.show()
     pump(app, 0.25)
@@ -464,33 +525,58 @@ def main():
     wait_until(app, lambda: dlg960.loaded_thumbnail_count() >= 3, 15, "960 thumbs")
     pump(app, 0.45)
     p960, n960 = dlg960._prev_btn, dlg960._next_btn
-    r_prev = rect_in(p960, dlg960); r_next = rect_in(n960, dlg960)
-    r_stage = rect_in(dlg960._stage, dlg960); r_close = rect_in(dlg960._close_btn, dlg960)
-    r_strip = rect_in(dlg960._strip, dlg960)
-    geo960 = {"dialog": [dlg960.width(), dlg960.height()],
-              "prev": [r_prev.x(), r_prev.y(), r_prev.width(), r_prev.height()],
-              "next": [r_next.x(), r_next.y(), r_next.width(), r_next.height()],
-              "stage": [r_stage.x(), r_stage.y(), r_stage.width(), r_stage.height()],
-              "close": [r_close.x(), r_close.y(), r_close.width(), r_close.height()],
-              "strip": [r_strip.x(), r_strip.y(), r_strip.width(), r_strip.height()]}
+    geo960 = layout_metrics(dlg960)
     check("960: embedded fills host 960x700, viewer visible, image + strip loaded",
           dlg960.geometry() == shell960.overlay_host().rect() and dlg960.size() == QSize(960, 700)
           and dlg960.isVisible() and dlg960.is_image_loaded() and dlg960._strip.isVisible(), geo960)
-    check("960: prev/next visible (prev disabled at first, next enabled) without overlapping stage/media/close",
+    check_floating_layout("960", dlg960, both_enabled=False)
+    check("960 index 0: prev disabled but visible, next enabled; both circular arrows over stage edges",
           p960.isVisible() and n960.isVisible() and p960.isEnabled() is False and n960.isEnabled()
-          and (not intersects(r_prev, r_stage)) and (not intersects(r_next, r_stage))
-          and (not intersects(r_prev, r_close)) and (not intersects(r_next, r_close)),
-          geo960)
-    check("960: buttons fully inside dialog and not covering thumbnail strip; >= 32px tall",
-          dlg960.rect().contains(r_prev) and dlg960.rect().contains(r_next)
-          and (not intersects(r_prev, r_strip)) and (not intersects(r_next, r_strip))
-          and r_prev.height() >= 32 and r_next.height() >= 32 and dlg960._bottom.isVisible(), geo960)
-    shot960 = SHOTS / "viewer_embedded_960.png"
+          and p960.width() == 46 and n960.width() == 46 and dlg960._bottom.isVisible(), geo960)
+    shot960 = OUT / "viewer_embedded_960_fakehost.png"
     pm960 = shell960.grab()
     ok960 = pm960.save(str(shot960))
-    check("viewer_embedded_960.png saved at 960x700", ok960 and shot960.exists()
+    check("fake-host 960x700 screenshot saved (viewer_embedded_960_fakehost.png)", ok960 and shot960.exists()
           and pm960.width() == 960 and pm960.height() == 700,
           {"path": str(shot960), "size": [pm960.width(), pm960.height()], "bytes": shot960.stat().st_size if shot960.exists() else 0})
+
+    section("responsive panel widths: 960x600 / 1008x700 / 1440x900 / 1792x1000 / 1920x1080")
+    dlg960.go_to(1)
+    wait_until(app, lambda: dlg960.current_index() == 1 and dlg960.is_image_loaded(), 20, "matrix idx1 loaded")
+    pump(app, 0.3)
+    geo_matrix = {}
+    for w, h in [(1008, 700), (1440, 900), (1792, 1000), (1920, 1080), (960, 600)]:
+        shell960.resize(w, h)
+        pump(app, 0.35)
+        wait_until(app, lambda w=w, h=h: dlg960.width() == w and dlg960.height() == h, 6,
+                   "dialog follows host %dx%d" % (w, h))
+        if w >= 1440:
+            wait_until(app, lambda: dlg960.loaded_thumbnail_count() >= min(len(items), 10), 25,
+                       "wide thumbnails loaded for %d" % w)
+        pump(app, 0.35)
+        tag = "%dx%d" % (w, h)
+        geo_matrix[tag] = check_floating_layout(tag, dlg960, both_enabled=True)
+        layout_shot = OUT / ("layout_%s.png" % tag)
+        pm_layout = shell960.grab()
+        ok_layout = pm_layout.save(str(layout_shot))
+        check(tag + ": layout screenshot saved at expected pixel size",
+              ok_layout and layout_shot.exists() and pm_layout.width() == w and pm_layout.height() == h
+              and (w, h) == (dlg960.width(), dlg960.height()),
+              {"path": str(layout_shot), "pixels": [pm_layout.width(), pm_layout.height()]})
+        if (w, h) == (1920, 1080):
+            shot1920 = OUT / "viewer_panel_1920_fakehost.png"
+            ok1920 = pm_layout.save(str(shot1920))
+            check("fake-host 1920x1080 screenshot saved (viewer_panel_1920_fakehost.png; index 1, both arrows enabled)",
+                  ok1920 and shot1920.exists() and pm_layout.width() == 1920 and pm_layout.height() == 1080,
+                  {"path": str(shot1920), "size": [pm_layout.width(), pm_layout.height()],
+                   "bytes": shot1920.stat().st_size if shot1920.exists() else 0})
+    geo["matrix"] = geo_matrix
+    shell960.resize(960, 700)
+    pump(app, 0.4)
+    wait_until(app, lambda: dlg960.width() == 960 and dlg960.height() == 700, 6, "restore 960x700")
+    check("width matrix restores 960x700 cleanly with viewer still embedded, loaded, no top-level window",
+          dlg960.isVisible() and dlg960.size() == QSize(960, 700) and dlg960.current_index() == 1
+          and dlg960.is_image_loaded() and (not dlg960.isWindow()) and dlg960.windowHandle() is None)
     # resize in embedded mode -> resizeEvent/layout still valid, no top-level flash
     shell960.resize(1100, 760)
     pump(app, 0.35)
@@ -511,10 +597,10 @@ def main():
     pump(app, 0.2)
     check("960 prev button click -> index 10; both enabled; focus inside", dlg960.current_index() == len(items960) - 2
           and p960.isEnabled() and n960.isEnabled() and focus_snapshot(dlg960)["inside"], focus_snapshot(dlg960))
-    dlg960._close_btn.click()
-    wait_until(app, lambda: (not dlg960.isVisible()) and len(closed960) == 1, 8, "960 close button")
+    dlg960._close_left_btn.click()
+    wait_until(app, lambda: (not dlg960.isVisible()) and len(closed960) == 1, 8, "960 left close button")
     pump(app, 0.25)
-    check("960 close button (×): closed=1, finished=1, hidden, old underlay visible again",
+    check("960 left close button (×, viewerCloseLeft): closed=1, finished=1, hidden, old underlay visible again",
           len(closed960) == 1 and len(finished960) == 1 and dlg960._closed and shell960._old_overlay.isVisible(),
           {"closed": len(closed960), "finished": len(finished960), "old": shell960._old_overlay.isVisible()})
     shell960.close()
@@ -532,11 +618,11 @@ def main():
     wait_until(app, lambda: dlgFb.isVisible() and dlgFb.is_image_loaded(), 20, "fallback render loaded")
     pump(app, 0.3)
     fb_prev = dlgFb._prev_btn; fb_next = dlgFb._next_btn
-    r_p = rect_in(fb_prev, dlgFb); r_n = rect_in(fb_next, dlgFb); r_s = rect_in(dlgFb._stage, dlgFb)
-    check("prepare_embedded: visible, no windowHandle, fills host, nav buttons visible & non-overlapping, next enabled at idx1",
+    geo_fb = check_floating_layout("prepare_embedded fallback", dlgFb, both_enabled=True)
+    check("prepare_embedded: visible, no windowHandle, fills host; floating arrows over stage, both enabled at idx1",
           dlgFb.isVisible() and dlgFb.windowHandle() is None and dlgFb.geometry() == shellFb.overlay_host().rect()
-          and fb_prev.isVisible() and fb_next.isVisible() and fb_next.isEnabled() and fb_prev.isEnabled()
-          and not intersects(r_p, r_s) and not intersects(r_n, r_s))
+          and fb_prev.isVisible() and fb_next.isVisible() and fb_next.isEnabled() and fb_prev.isEnabled(),
+          geo_fb)
     dlgFb.close_viewer()
     wait_until(app, lambda: len(closedFb) == 1 and not dlgFb.isVisible(), 8, "fallback close_viewer")
     pump(app, 0.3)
@@ -568,10 +654,10 @@ def main():
     check("top overlay removed + viewer shown again: same index/image, still interactive, no close signals",
           dlgLp.isVisible() and dlgLp.current_index() == 2 and dlgLp.is_image_loaded()
           and closedLp == [] and finishedLp == [] and dlgLp._prev_btn.isEnabled() and dlgLp._next_btn.isEnabled())
-    QTest.keyClick(dlgLp, Qt.Key_Escape)
-    wait_until(app, lambda: len(closedLp) == 1 and not dlgLp.isVisible(), 8, "loop viewer Esc")
+    dlgLp._close_btn.click()
+    wait_until(app, lambda: len(closedLp) == 1 and not dlgLp.isVisible(), 8, "loop viewer right close button")
     pump(app, 0.25)
-    check("loop viewer then Esc: closes once, underlay restored", len(closedLp) == 1 and len(finishedLp) == 1
+    check("loop viewer then right close button (×, viewerClose): closes once, underlay restored", len(closedLp) == 1 and len(finishedLp) == 1
           and shellLp._old_overlay.isVisible())
     shellLp.close()
 
@@ -605,12 +691,15 @@ def main():
     passed = sum(1 for c in checks if c["ok"])
     result = {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "suite": "task-27 embedded ImageViewer + nav buttons",
+        "suite": "task-44 embedded ImageViewer: dual close + floating circular nav arrows",
         "platform": os.environ.get("QT_QPA_PLATFORM", ""),
         "passed": passed, "total": total, "errors": errors,
-        "screenshots": {"1440": str(SHOTS / "viewer_embedded_1440.png"),
-                        "960": str(SHOTS / "viewer_embedded_960.png")},
-        "geometry": {"1440": geo, "960": geo960},
+        "screenshots": {"1440_fakehost": str(OUT / "viewer_panel_1440_fakehost.png"),
+                        "1920_fakehost": str(OUT / "viewer_panel_1920_fakehost.png"),
+                        "960_fakehost": str(OUT / "viewer_embedded_960_fakehost.png"),
+                        "legacy_alias_1440_fakehost": str(OUT / "viewer_embedded_1440_fakehost.png"),
+                        "real_shell_1440": str(SHOTS / "viewer_shell_1440.png")},
+        "geometry": {"1440": geo, "960": geo960, "width_matrix": geo.get("matrix", {})},
         "checks": checks,
     }
     (OUT / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
