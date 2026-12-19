@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "画师收集器 · 关注采集",
+  "short_name": "关注采集",
+  "version": "1.0.0",
+  "description": "采集 Pixiv、Twitter/X、Bilibili、小红书、微博、ArtStation、米画师的关注列表，同步到画师收集器。",
+  "minimum_chrome_version": "100",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "*://*.pixiv.net/*",
+    "*://*.x.com/*",
+    "*://*.twitter.com/*",
+    "*://*.xiaohongshu.com/*",
+    "*://*.bilibili.com/*",
+    "*://*.weibo.com/*",
+    "*://*.weibo.cn/*",
+    "*://*.artstation.com/*",
+    "*://*.mihuashi.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "画师收集器 · 关注采集",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

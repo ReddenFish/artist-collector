@@ -1,0 +1,26 @@
+# Private/local data: credentials, crawled media, Eagle metadata, user collections
+data/
+dist/
+app/screenshots/
+tools/_probe/
+tools/fixtures/
+
+# Scratch / one-off probes and reports (kept locally, never published)
+tools/_*
+
+# Logs, backups, caches, machine-specific files
+*.log
+*.log.*
+*.out
+*.bak
+*.bak-*
+*.bak-dsh-*
+*.tmp
+*.pid
+.DS_Store
+Thumbs.db
+.env
+.venv/
+node_modules/
+__pycache__/
+*.pyc

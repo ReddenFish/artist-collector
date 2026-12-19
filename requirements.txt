@@ -1,0 +1,9 @@
+# 画师收集器 · Python 依赖（Python 3.10+）
+# Qt 原生桌面界面（推荐入口：app/desktop.py / 画师收集器.exe）
+PyQt5>=5.15,<6
+requests==2.32.3
+
+# 以下仅旧网页版回退 / 历史网页验收脚本使用，Qt 桌面界面不需要：
+pywebview==6.2.1
+# 仅本地验收脚本 tools/final_verify.py 使用（驱动系统已安装的 Microsoft Edge）
+playwright>=1.40

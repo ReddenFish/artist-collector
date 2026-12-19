@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#375747"/>
+      <stop offset="1" stop-color="#20382d"/>
+    </linearGradient>
+    <linearGradient id="seal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d57952"/>
+      <stop offset="1" stop-color="#b55335"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <rect x="9" y="9" width="46" height="46" rx="10" fill="none" stroke="#d8b16a" stroke-width="2" opacity=".7"/>
+  <rect x="17" y="17" width="30" height="30" rx="7" fill="url(#seal)"/>
+  <text x="32" y="40" text-anchor="middle" font-family="Songti SC, SimSun, Georgia, serif" font-size="24" font-weight="700" fill="#fbf5e9">档</text>
+  <circle cx="53" cy="12" r="3" fill="#d8b16a"/>
+</svg>

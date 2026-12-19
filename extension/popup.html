@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>画师收集器 · 关注采集</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <!-- 图标符号：内联 SVG，不加载任何远程资源。 -->
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-chevron" viewBox="0 0 16 16">
+      <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-external" viewBox="0 0 16 16">
+      <path d="M9.4 2.6h4v4M13.4 2.6 7.6 8.4M11.6 9.4v4H2.6v-9h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 16 16">
+      <path d="M8 2.2 14.7 13.8H1.3L8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+      <path d="M8 6.3v3.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      <circle cx="8" cy="11.5" r="0.85" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 16 16">
+      <circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+      <path d="M8 7.2v3.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      <circle cx="8" cy="4.9" r="0.85" fill="currentColor"/>
+    </symbol>
+  </svg>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="28" height="28" focusable="false">
+            <rect width="28" height="28" rx="7" fill="#4C8DFF"/>
+            <rect x="8" y="7.5" width="12" height="3" rx="1.5" fill="#fff"/>
+            <rect x="8" y="12.5" width="12" height="3" rx="1.5" fill="#fff" fill-opacity=".86"/>
+            <rect x="8" y="17.5" width="7.5" height="3" rx="1.5" fill="#fff" fill-opacity=".68"/>
+          </svg>
+        </span>
+        <div class="brand-copy">
+          <h1>画师收集器</h1>
+          <span class="brand-sub">关注采集</span>
+        </div>
+      </div>
+      <button id="connectionPill" class="conn-pill is-checking" type="button" title="点击重新检测本地服务连接" aria-label="本地服务连接状态，点击重新检测">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="connectionText">检测中…</span>
+      </button>
+    </header>
+
+    <main>
+      <section id="pageCard" class="panel page-card" data-platform="" data-state="muted" aria-labelledby="pageTitle">
+        <div class="page-head">
+          <span class="section-label">当前页面</span>
+          <span class="platform-chip" id="platformBadge">
+            <span class="platform-glyph" id="platformGlyph" aria-hidden="true">·</span>
+            <span id="platformName">识别中…</span>
+          </span>
+        </div>
+        <div class="page-main">
+          <h2 id="pageTitle">正在识别当前网页…</h2>
+          <span class="page-status is-muted" id="pageStatusChip">识别中</span>
+        </div>
+        <p id="pageHint" class="page-hint">正在读取当前标签页与站点信息…</p>
+        <p id="pageOwner" class="page-owner" hidden><span id="pageOwnerText"></span></p>
+      </section>
+
+      <section class="run-zone" aria-label="采集操作">
+        <div class="actions">
+          <button id="btnPage" class="btn btn-secondary" type="button" disabled aria-describedby="actionNote">
+            <span class="btn-title">获取本页</span>
+            <span class="btn-sub">当前可见 · 不滚动</span>
+          </button>
+          <button id="btnAll" class="btn btn-primary" type="button" disabled aria-describedby="actionNote">
+            <span class="btn-title">获取全部</span>
+            <span class="btn-sub">自动翻页 / 滚动至末尾</span>
+          </button>
+        </div>
+        <p id="actionNote" class="action-note">本页只读取当前已加载的用户、页面保持不动；全部会自动翻页或滚动到列表末尾并去重。</p>
+        <p id="actionError" class="inline-error" role="alert" hidden></p>
+      </section>
+
+      <section id="progressPanel" class="panel progress-panel" aria-live="polite" aria-label="采集进度" hidden>
+        <div class="progress-top">
+          <span class="progress-phase"><span class="pulse-dot" aria-hidden="true"></span><span id="progressPhase">准备采集</span></span>
+          <span id="progressCount" class="progress-count">已采集 0 位</span>
+        </div>
+        <div id="progressTrack" class="progress-track" role="progressbar" aria-label="采集进度" aria-valuemin="0" aria-valuemax="100">
+          <div id="progressBarInner" class="progress-fill is-indeterminate"></div>
+        </div>
+        <div class="progress-foot">
+          <p id="progressText" class="progress-text">正在准备采集…</p>
+          <span id="progressPage" class="progress-page" hidden></span>
+        </div>
+      </section>
+
+      <section id="resultPanel" class="panel result-panel" aria-labelledby="resultTitle" aria-live="polite">
+        <div class="result-head">
+          <div class="result-heading">
+            <span class="section-label">采集结果</span>
+            <h2 id="resultTitle">等待第一次采集</h2>
+          </div>
+          <span id="resultBadge" class="result-badge" hidden>已同步</span>
+        </div>
+        <p id="resultMessage" class="result-message is-idle">打开任一平台的关注列表页，选择「获取本页」或「获取全部」。</p>
+        <div id="resultStats" class="result-stats" hidden>
+          <div class="stat stat-primary">
+            <span class="stat-label">新增</span>
+            <strong id="statAdded" class="stat-value">0</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">更新</span>
+            <strong id="statUpdated" class="stat-value">0</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">跳过</span>
+            <strong id="statSkipped" class="stat-value">0</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">关注总数</span>
+            <strong id="statTotal" class="stat-value">0</strong>
+          </div>
+        </div>
+        <p id="resultBreakdown" class="result-breakdown" hidden></p>
+        <div id="resultNote" class="notice" data-tone="info" hidden>
+          <svg class="icon notice-icon" aria-hidden="true" focusable="false"><use id="resultNoteIcon" href="#i-info"></use></svg>
+          <span id="resultNoteText"></span>
+        </div>
+        <div id="resultError" class="notice notice-error" role="alert" hidden>
+          <svg class="icon notice-icon" aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
+          <span id="resultErrorText"></span>
+        </div>
+        <p id="resultMeta" class="result-meta" hidden></p>
+      </section>
+
+      <div class="quick-row">
+        <button id="btnOpenFollowing" class="btn-open" type="button" title="在浏览器新标签页中打开画师收集器的关注列表页" aria-label="打开关注列表（在浏览器新标签页中打开画师收集器）">
+          <span>打开关注列表</span>
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-external"></use></svg>
+        </button>
+        <p id="openError" class="inline-error" role="alert" hidden></p>
+      </div>
+
+      <details class="fold" id="platformFold">
+        <summary class="fold-summary">
+          <span class="fold-title">平台说明</span>
+          <span class="fold-right">
+            <span class="fold-meta">7 个平台 · 小红书有限</span>
+            <svg class="icon fold-chevron" aria-hidden="true" focusable="false"><use href="#i-chevron"></use></svg>
+          </span>
+        </summary>
+        <div class="fold-body platform-body">
+          <ul class="platform-tags" aria-label="支持关注采集的平台">
+            <li class="platform-tag">Pixiv</li>
+            <li class="platform-tag">Twitter / X</li>
+            <li class="platform-tag">Bilibili</li>
+            <li class="platform-tag">微博</li>
+            <li class="platform-tag">ArtStation</li>
+            <li class="platform-tag">米画师</li>
+            <li class="platform-tag">小红书</li>
+          </ul>
+          <ul class="platform-notes">
+            <li><strong>Gelbooru</strong> 没有关注列表，不支持关注采集。</li>
+            <li><strong>小红书</strong> 仅读取公开页面，可采集范围有限。</li>
+            <li>请先登录对应平台并打开关注列表页；小红书、米画师需在页面中手动展开关注列表后再采集。</li>
+          </ul>
+        </div>
+      </details>
+
+      <section class="fold settings-wrap">
+        <button id="btnSettings" class="fold-summary fold-button" type="button" aria-expanded="false" aria-controls="settingsPanel">
+          <span class="fold-title">连接设置</span>
+          <span class="fold-right">
+            <span id="basePreview" class="settings-preview">127.0.0.1:8788</span>
+            <svg class="icon fold-chevron" aria-hidden="true" focusable="false"><use href="#i-chevron"></use></svg>
+          </span>
+        </button>
+        <div id="settingsPanel" class="fold-body settings-panel" hidden>
+          <label class="field-label" for="baseInput">本地服务地址</label>
+          <div class="base-row">
+            <input id="baseInput" type="url" class="base-input" value="http://127.0.0.1:8788" placeholder="http://127.0.0.1:8788" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="baseHelp">
+          </div>
+          <p id="baseHelp" class="field-help">默认 <code>http://127.0.0.1:8788</code>，仅支持本机 <code>127.0.0.1</code> 或 <code>localhost</code>（改端口即可）。采集结果只发送到这里。</p>
+          <div class="settings-actions">
+            <button id="btnSaveBase" class="btn-small btn-save" type="button"><span>保存并检测</span></button>
+            <button id="btnResetBase" class="btn-small btn-reset" type="button"><span>恢复默认</span></button>
+            <span id="settingsMsg" class="settings-msg" role="status" hidden></span>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footnotes">
+        <p class="fineprint">
+          <span class="privacy-dot" aria-hidden="true"></span>
+          <span>仅在本机采集与同步，不经过第三方服务器</span>
+          <span class="dot-sep" aria-hidden="true">·</span>
+          <span id="versionLabel">v1.0.0</span>
+        </p>
+      </footer>
+    </main>
+  </div>
+
+  <script src="shared/sites.js" defer></script>
+  <script src="popup.js" defer></script>
+</body>
+</html>

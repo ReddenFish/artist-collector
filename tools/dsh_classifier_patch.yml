@@ -1,0 +1,41 @@
+# DSH 自动分类专用 --patch 覆盖层（只作用于本进程的 headless profile，不修改用户 profile 文件）。
+# 用法: dsh --profile headless --patch tools/dsh_classifier_patch.yml headless "<task>"
+#
+# 背景:
+#   - 用户桌面 profile 已配置 commandcode (OpenAI-compatible) + deepseek/deepseek-v4.1-flash，
+#     但 headless profile 的 credentials 行被禁用，且 llm-pi-ai 行没有 providers 配置。
+#   - 这里只覆盖本进程的三个已有行：credentials 启用（从 $DSH_HOME/.credentials.yaml 或启动环境
+#     解析凭据引用）、llm-pi-ai 提供 commandcode 路由、agent-default-model 指向该路由。
+#   - 不包含任何密钥值：apiKeyEnv 只是凭据引用名 COMMANDCODE_API_KEY。
+#   - 不 insert 新的 llm-pi-ai 行（headless 已自带，重复 insert 会报 "already declared"）。
+
+- id: credentials
+  name: '@deepseek-ai/dsh-credentials-local'
+  disabled: false
+
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      commandcode:
+        displayName: Command Code
+        apiKeyEnv: COMMANDCODE_API_KEY
+        api: openai-completions
+        baseURL: https://api.commandcode.ai/provider/v1
+        models:
+          - id: deepseek/deepseek-v4.1-flash
+            name: DeepSeek V4.1 Flash (latest)
+            contextWindow: 1000000
+            input: [text, image]
+          - id: deepseek/deepseek-v4-flash
+            name: DeepSeek V4 Flash (latest)
+            contextWindow: 1000000
+          - id: deepseek/deepseek-v4-pro
+            name: DeepSeek V4 Pro (latest)
+            contextWindow: 1000000
+
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: commandcode
+    model: deepseek/deepseek-v4.1-flash

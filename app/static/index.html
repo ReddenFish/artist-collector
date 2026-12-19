@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#131417">
+  <title>画师收集器</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/studio.css">
+  <link rel="stylesheet" href="/static/cold.css?v=20261219a">
+  <link rel="stylesheet" href="/static/crawler-viewer.css">
+  <link rel="stylesheet" href="/static/following.css">
+  <link rel="stylesheet" href="/static/subcats.css?v=20261219a">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <div id="app" class="app is-booting">
+    <div class="main-wrap">
+      <header id="topbar" class="topbar" aria-label="主导航与馆藏状态"></header>
+
+      <main id="main" class="main" tabindex="-1">
+        <div id="boot" class="boot" role="status" aria-live="polite">
+          <div class="boot-title">画师收集器</div>
+          <div class="boot-bar" aria-hidden="true"><span></span></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="drawerRoot"></div>
+  <div id="lightboxRoot"></div>
+  <div id="modalRoot"></div>
+  <div id="crawlerLoginRoot"></div>
+  <div id="toastRoot" class="toast-root" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript-note">
+      <p>请启用 JavaScript 后刷新页面。</p>
+    </div>
+  </noscript>
+
+  <script src="/static/crawler-viewer.js"></script>
+  <script src="/static/following.js"></script>
+  <script src="/static/subcats.js?v=20261219a"></script>
+  <script src="/static/app.js?v=20261219b"></script>
+</body>
+</html>

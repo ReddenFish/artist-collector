@@ -1,0 +1,448 @@
+# 画师收集器 · 本地画师档案库（Qt 原生桌面版）
+
+> 更新：2026-12-19 10:56（Asia/Shanghai；10:00 前后交付后补丁追记、10:30 真 Windows QPA 视频复核、10:45 Eagle 破图修复覆盖补齐与独立复核见下文）  
+> 适用：Windows 10/11 · Python 3.10+ · PyQt5  
+> 本版日常界面是 **Qt 5 原生桌面窗口**（`qt_app/`），不再通过 WebView2 或 Chrome 承载应用页面。
+
+> **视频复核补充（2026-12-19 10:22–10:38）**：真 Windows QPA（`QT_QPA_PLATFORM=windows`、真实可见窗口，非 offscreen）实测，本机 Qt 5.15.2 原生 `QMediaPlayer/QVideoWidget` 对测试 H.264 MP4（无声/带 AAC）与 VP9 WebM 仍全部解码失败（`InvalidMedia`、`0x80040266`，无帧、无进度、真实屏幕像素差 0.0）；**原生实播未通过**。实际可用的是 **ffmpeg→临时 GIF→QMovie 回退**：真桌面可见窗口 viewer probe **22/22 PASS、errors=0**（含坏片错误页、无 ffmpeg 中文提示、重试、切回静态、关闭清理临时目录 0 残留）；静态回归 **59/59**，旧 offscreen 视频 **19/19** 保留。详见 [`docs/qt-verification.md`](docs/qt-verification.md) §10.4.1 与 [`tools/_probe/qt_viewer/README.md`](tools/_probe/qt_viewer/README.md)。
+
+> **Eagle 破图修复覆盖补齐与复核（2026-12-19 10:45 报告；docs-qa 10:50–10:55 独立复核）**：`POST /api/eagle/repair-images` 的 `repair_images` 现不只扫描 `data/crawler/works/*.json`，还扫描 `data/curated/artists.json`、`data/imported/artists.json` 中 `representative_works[].image/thumb` 指向的本地预览（按唯一本地路径去重；avatar 不纳入）；真实只读离线 dry-run（10:42，直接调用 `repair_images(dry_run=True)`、非 HTTP 写入）为 `checked=2228, healthy=2228, broken=0, would_repair=0, failed=0`（crawler 172 + profiles 2056）。真实数据仍在变化，不写死该数量；**Eagle 库副本/缩略图不在修复器扫描或回写范围**（只读探测根 152 + 外链「砂锅鱼头」16 条目媒体均健康；根 152 vs 期望 154 的结构差异属 `eagle_sync` 对账、不是图片损坏，真实清理前需人工确认 3 个 extra）。测试：eagle-dev 报 `test_media_repair` **16/16**（新增 7 项 Profile 用例）+ `test_media_fixes` **54/54**；docs-qa **10:50 独立实跑两者共 70/70 OK**（20.072s，`tools/_docsqa_task23_media_tests.log`）。**但 docs-qa 10:51 独立跑 `tools/test_media_routes.py` 为 PASSED=82 / FAILED=1 / TOTAL=83：空 body 默认全量修复 POST 超过测试 30s 超时而失败**（`TimeoutError: timed out`，`test_media_routes.py:622`；日志 `tools/_docsqa_task23_media_routes.log`，隔离 8806/临时目录已清理）；该问题已报 eagle-dev + cate-backend + Lead，等待修复/复测，**不得把 09:05 旧 310/310 当现状**；docs-qa 未对真实 8788 发 `POST /api/eagle/repair-images`，未写真实 `data/`/Eagle。详见 [`docs/media-repair.md`](docs/media-repair.md) §1.1 与 [`tools/_eagle_repair_coverage_report.md`](tools/_eagle_repair_coverage_report.md)。
+
+画师收集器把分散在各平台的画师资料、代表作、关注列表和 Eagle 归档集中到本机：浏览已建档画师、查看作品原图、从八个来源抓取模型、采集各平台关注列表并手动预览、按需同步到 Eagle。所有应用数据都在本项目的 `data/` 目录中，默认不依赖云端账号。
+
+**历史说明**：旧「冷色网页版」的完整 README、关注手册和验收报告已原样归档到 [`docs/legacy-web/`](docs/legacy-web/)。其中的 27 位、155 预览、85 爬虫快照、Eagle 2 个文件夹，以及网页版 `verify_new_requirements 204/204`、`verify_following 1218/1218`、`final_verify 166/166` 等，都是**历史版本证据，不是当前状态**。当前请以本文件、实时 API 和 [`docs/qt-verification.md`](docs/qt-verification.md) 为准。
+
+![画师档案页（1440×900）](app/screenshots/qt/audit/audit_artists.png)
+
+## 交付后数据安全补丁（2026-12-19 10:00 前后）
+
+> 这是 09:34 交付文档后的**最新追记**；下文数字与截图均保留各自时间点，不把历史快照改写成当前值。
+
+### 事故与根因
+
+- **现象**：Lead 于 2026-12-19 09:48–09:57 复查发现，真实库已建档画师 **蕾克Rike（`pixiv_43955344`）** 的 `avatar` 与 `work_1..6` 共 7 张图，在 09:40 的一次关注预览刷新失败后被清空。这不是旧网页 27 位/155 预览/85 爬虫的历史问题，也不是用户手工删除。
+- **根因**：原先 `app/importers.py` 的抓取失败清理路径（Lead 定位为 `_cleanup_empty_dir`）在刷新失败时把**已建档的媒体目录**当成新建目录清理；Pixiv、Twitter(X)、小红书三处 fetch 路径均存在同类风险。失败时旧媒体没有可回滚副本，导致“刷新失败”连带丢失上次成功的数据。当前 `app/importers.py` 已无该清理助手，失败清理改由回滚接管。
+
+### 修复机制（已落地，10:00 前后）
+
+- `app/importers.py:527` `_snapshot_media_dir(dest_dir)`：抓取前，若目标媒体目录已存在，先把其中旧文件复制到临时备份；若原先不存在，记录 `existed: false`。
+- `app/importers.py:548` `_commit_media_dir(snapshot)`：新数据成功写入后提交，清除临时备份。
+- `app/importers.py:554` `_rollback_media_dir(dest_dir, snapshot)`：失败时清理半成品/多余文件并恢复备份旧文件；若原先不存在该目录，则移除本次失败新建的半成品目录，并在最后清理备份。
+- 三类 fetch 已接入同一模式：`app/importers.py:771 _fetch_twitter`、`:1031 _fetch_pixiv`、`:1372 _fetch_xhs_once`（`:1597 _fetch_xhs` 最多 2 次尝试/失败后重试一次，每次尝试各自 snapshot）；成功路径提交，失败路径回滚后重新抛错。结果是**失败保留旧图、不留半成品；成功才替换旧图**，旧的失败清理助手不再连带删掉已建档的有效媒体目录。
+
+### 新增回归测试与独立复核
+
+- 新增 `tools/test_fetch_preserves_existing_media.py`（**4 tests**，离线临时目录 + mock）：① 下载尚未开始就失败，旧预览保留；② 部分覆盖+残留文件后失败，旧字节完整回滚且只留下旧文件；③ 新画师失败时移除半成品目录；④ 成功写入新 `work_1` 并保留头像等无关旧文件。
+- docs-qa **10:07:48** 在隔离临时目录独立实跑（不连接真实抓取、不写真实 `data/`/Eagle）：
+
+```powershell
+python -X utf8 -m unittest tools.test_fetch_preserves_existing_media tools.test_media_fixes tools.test_media_repair
+```
+
+  结果 **Ran 67 tests in 14.347s，OK，exit 0**（4 项新增 + `test_media_fixes` 54 项 + `test_media_repair` 9 项）；日志 `tools/_docsqa_data_safety_tests_1007.log`。
+
+### 真实恢复与只读证据（时间点）
+
+- Lead 已从 Pixiv 恢复 `data/images/imported/pixiv_43955344/` 的 `avatar.jpg` 和 `work_1.jpg`…`work_6.jpg`。docs-qa 于 **10:08–10:09** 只读核对：目录内为 7 个 JPEG（`FFD8` 起始，mtime 09:55:55–58）；`GET /api/artists/pixiv_43955344` 返回名称「蕾克Rike」、头像 `images/imported/pixiv_43955344/avatar.jpg` 与 6 个 `representative_works`（`work_1..work_6`）。
+- `/api/health` 在 **10:09:16** 只读返回 HTTP 200：`ok=true`、`version=1.0.0`、`pid=15252`、`data.artists=462`。PID 15252 是 Lead 修复期间重启后的真实后端（原 11312）；docs-qa 只发 GET，未写真实数据/Eagle，未启动、停止或重启真实服务。
+- 逐个 `GET /media/images/imported/pixiv_43955344/<文件名>` 共 7 次：**7/7 HTTP 200、`Content-Type: image/jpeg`、响应体与本地文件 SHA-256 完全一致**，累计响应体 **4,426,270 字节**。证据 `tools/_docsqa_rike_media_probe_1008.json`：
+
+| 文件 | 响应大小 |
+| --- | ---: |
+| `avatar.jpg` | 24,618 B |
+| `work_1.jpg` | 481,180 B |
+| `work_2.jpg` | 850,936 B |
+| `work_3.jpg` | 1,017,806 B |
+| `work_4.jpg` | 959,563 B |
+| `work_5.jpg` | 415,613 B |
+| `work_6.jpg` | 676,554 B |
+| **合计（7/7 HTTP 200）** | **4,426,270 B** |
+
+- **真实 `check_data` 最新（docs-qa 10:07:48 只读）**：`python -X utf8 tools/check_data.py` → **exit 0**，末行 `ALL OK: curated 图片/字段完整，raw 结构完整`；首行 `curated: 462 artists, 2056 works`，`images: 2658 files referenced=2418 unreferenced=240`，`xhs raw: 1 users, updated 2026-12-17 10:31:51; pixiv raw: 11, extra: 7`，`WARNINGS (646)`，无 `PROBLEMS`。日志 `tools/_docsqa_check_data_final_1007.log`。`ALL OK` 仅表示 curated 图片/字段与 raw 结构完整；warning 包含待刷新关注/头像 pending/Eagle 文件夹 pending 等用户未完成项，不代表全部抓取/Eagle 同步完成。**09:25 的 461 位/1869 works、09:18 前 `PROBLEMS(3)` 是历史时间点记录**（见 §10/§11）；当前真实库由用户继续操作，数值会变，以实时 API 与最新日志为准。
+
+### 边界与未覆盖
+
+- 回滚保护的是**上一次可用媒体**，并不表示本次刷新成功；刷新失败仍应显示失败/可重试。新功能测试使用离线 fixture/mock；真实外网刷新、Twitter(X)/小红书失败路径与修复下载仍需人工冒烟，不能由 67 项离线测试替代。
+- 快照只复制当时目标媒体目录下的顶层旧文件；不覆盖人工删库、磁盘/文件系统故障、多进程同时写同一目录/单写者约定被破坏等场景。“刷新失败不丢旧图”不等于所有数据风险都已消除。仍需保持单写者、不要在运行中手工清 `data/`，批量导入/DSH/Eagle 写入尽量错峰。
+
+---
+
+## 1. 本版能做什么
+
+| 区域 | 你能做什么 |
+| --- | --- |
+| **画师档案**（首页） | 4 列卡片浏览档案；点作品格打开大图查看器；左栏按浏览/喜爱/精选/归档等收藏夹筛选并支持重命名、新建；搜索、平台筛选、排序；右键卡片或拖动改变收藏夹；点击选区可清空。卡片封面只使用代表作第一张图，没有代表作时用占位，头像单独显示在姓名区，不再把头像当封面。 |
+| **关注列表** | Chrome 插件从已登录的平台关注页采集（单页/全部）；Qt 内查看、搜索、筛选；单行或按当前筛选批量「加入档案」「更新预览图」「重试抓取」「移除记录」；小红书只保留头像，自动排除预览更新。 |
+| **爬虫** | 按平台/目标抓取更多作品（Pixiv、X/Twitter、Gelbooru、ArtStation、Bilibili、米画师、微博、小红书）；查看目标、上次抓取结果、作品格；打开档案或查看作品。 |
+| **Eagle** | 查看本机 Eagle 文件夹数、已关联与根目录内文件夹；在画师详情把某位画师关联到已有/新建文件夹；手动同步已将作品导入 Eagle；维护时在 Eagle 页手动「检测并修复图片」（先只读检测，确认后才修复）。 |
+| **设置** | 自动同步/自动抓取的开关、间隔、来源；安全模式；Pixiv/Twitter/微博 Cookie（进阶，仅本机保存）：每平台提供「浏览器登录/取消登录」获取 Cookie，也可手动粘贴；复制 Chrome 插件路径；打开关注列表；关于信息。 |
+
+### 主要变化（相对旧网页版）
+
+- 启动入口改为 `画师收集器.exe` → `app/desktop.py` → **Qt 原生窗口**；`app/server.py` 继续作为本地后端运行在 `127.0.0.1:8788`。
+- 移除旧 `#/gallery` 独立画廊页；代表作与作品仍在档案卡片格、详情面板/弹窗、爬虫灯箱中查看。
+- 首页不再是网页式 hero/画廊：关注列表、爬虫、Eagle、设置等页面由 Qt 外壳导航。当前 Qt 版**没有移动端 390 px 布局**；旧 390 截图只属于旧网页历史。
+- **Qt 设置页已提供浏览器登录获取 Cookie**：Pixiv / Twitter(X) / 微博每行有「浏览器登录/取消登录」，窗口由本地后端拉起并轮询 `/api/crawler-auth/login`（成功自动保存并刷新状态、不显示 Cookie），也可手动粘贴 Cookie。真实登录窗口必须由你在浏览器中用**自己的账号**操作，自动化只验证过 fake API 流程与真实后端只读 idle 状态，不代表已完成真实账号登录。二级分类与 DSH 自动补标、Excel 批量导入等仍属于旧网页/后端功能，**当前 Qt 窗口不提供这些入口**；其后端接口与历史验收见归档，使用时需走旧网页或 API。
+- 媒体层：爬虫/媒体修复支持把视频作品转存为 `.webm`，后端静态服务支持 `video/webm` 与 Range/206，并新增损坏媒体检测/修复（`POST /api/eagle/repair-images`、`tools/test_media_repair.py`、`tools/test_media_routes.py`）；Qt Eagle 页已提供「检测并修复图片」入口（先只读检测，确认后才修复）。**10:45 起修复器还覆盖 curated/imported 画师档案的代表作本地预览（去重），真实只读 dry-run 扫描 2228 个本地文件全部健康；路由回归当前 82/1（全量扫描超 30s 的超时待修）见顶部与 [`docs/media-repair.md`](docs/media-repair.md) §1.1。** **Qt 查看器支持 `.webm/.mp4` 视频条目**：默认接好 Qt 原生 `QMediaPlayer/QVideoWidget`，并有 ffmpeg→临时 GIF→`QMovie` 备用解码。**最新实测（viewer-dev 10:22–10:32；docs-qa 10:38–10:40 只读核对 JSON/日志/截图）**：真 Windows QPA、真实可见窗口下，Qt 5.15.2 原生播放器对本地 H.264 MP4（无声与带 AAC）和 VP9 WebM **仍全部失败**（`LoadingMedia→InvalidMedia(8)→NoMedia`，`error=1`、`errorString=''`、`duration=0`、position 无进度、`QVideoProbe` 0 帧、真实屏幕三帧像素差 0.0；stderr `DirectShowPlayerService::doRender: Unresolved error code 0x80040266 (IDispatch error #102)`），**原生没有实播通过，不可写成通过**。实际可用的是 **ffmpeg→GIF→QMovie 回退**：真桌面可见窗口 viewer probe **22/22 PASS、errors=0**（10:30:51；动画 frame 5→12、真实桌面两帧像素平均差 2.517，含坏片错误页、缺 ffmpeg 中文提示、重试、切回静态、关闭清理临时目录 0 残留）；静态回归 **59/59**；旧 09:24–09:27 offscreen **19/19** 保留为历史证据。见 [`docs/qt-verification.md`](docs/qt-verification.md) §10.4/§10.4.1、[`tools/_probe/qt_viewer/README.md`](tools/_probe/qt_viewer/README.md)。详见第 7 节与 [`docs/media-repair.md`](docs/media-repair.md)。
+
+---
+
+## 2. 安装
+
+### 2.1 一键包（exe 已随包提供）
+
+解压项目到不含系统保护权限的目录（例如 `G:\画师收集器`），双击根目录的 **`画师收集器.exe`**。exe 会在后台确保本地服务已启动，然后打开 Qt 原生桌面窗口。
+
+- `画师收集器.exe` **不是独立便携程序**：它依赖同目录的 Python、`app/`、`qt_app/` 等文件，整包移动时请移动整个目录。
+- 从源码构建：`python -X utf8 tools\build_launcher.py`；校验：`python -X utf8 tools\build_launcher.py --verify-only`；跳过冒烟构建：`--skip-smoke`。详见 [`launcher/README.md`](launcher/README.md)。
+- 快捷方式/自启动脚本：`start.ps1` 转发到 exe；`stop.ps1` 停止后端（按 `data/server.pid` 与 `python app/server.py` 命令行匹配，不关闭 Qt 窗口或你的 Chrome）；`install_autostart.ps1` 可创建登录自启任务和快捷方式（本项目未替你执行安装）。
+
+### 2.2 从 Python 启动
+
+要求 **Windows、Python 3.10+（64 位）**。推荐在项目根目录安装依赖：
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+`requirements.txt` 说明：
+
+- `PyQt5>=5.15,<6`：**当前 Qt 主入口必需**，同时用于作品查看器。
+- `requests==2.32.3`：后端 HTTP 抓取。
+- `pywebview==6.2.1`：仅旧网页版回退/历史验收使用，Qt 日常运行不需要。
+- `playwright>=1.40`：仅旧 `final_verify.py`、旧网页验收和需要浏览器自动化的后端功能使用；Qt 窗口本身不需要浏览器。
+
+只运行 Qt 界面也可最小安装：
+
+```powershell
+python -m pip install "PyQt5>=5.15,<6" requests==2.32.3
+```
+
+启动方式（任选其一）：
+
+```powershell
+# 推荐：自动确保后端在 8788，再打开 Qt 原生窗口
+python -X utf8 app\desktop.py
+
+# 直接以模块启动 Qt 前端（需后端已运行；开发/验收常用）
+python -X utf8 -m qt_app.main --api http://127.0.0.1:8788 --data-dir data
+```
+
+常用入口参数：
+
+| 命令 | 作用 |
+| --- | --- |
+| `画师收集器.exe`（无参数） | 隐藏启动 `app\desktop.py`，确认后端后打开 Qt 原生桌面窗口。 |
+| `画师收集器.exe --backend-only` | 只启动/复用后端，不打开窗口；自启动任务使用。 |
+| `画师收集器.exe --debug` | 兼容参数，透传给 `desktop.py`；**Qt 不提供网页 devtools**。 |
+| `画师收集器.exe --check` | 检查后端是否健康并回报状态（不打开窗口）。 |
+| `app\desktop.py --port 8788` | 指定服务端口；默认 8788。 |
+| `app\desktop.py --backend-only` | 同 exe `--backend-only`。 |
+| `python -X utf8 -m qt_app.main --smoke` | 内部冒烟入口（隐藏窗口，自动退出）。 |
+
+> 当前发布 exe（文件 mtime **2026-12-19 08:39:55**，构建记录约 08:40）：54,272 字节，SHA256 `bb2023c6db2ca53655bec0311da58046af6ff3e797dc0e20266391abdb01e228`（docs-qa 09:24 实测 `sha256sum`/`stat` 与 launcher/README.md 一致）；`--check` 输出 `HEALTHY`（当时后端 PID 46340、461 位）。`--debug` 为兼容透传参数，Qt 窗口不提供网页 devtools。哈希与用法以 [`launcher/README.md`](launcher/README.md) 最新记录为准。
+
+---
+
+## 3. 启动、停止与故障排查
+
+- 应用启动时先检查 `http://127.0.0.1:8788/api/health`：若已有本服务健康运行则复用；若端口被其他程序占用会给出明确的错误/提示，不会强行杀掉别的进程。
+- 通过 `app/desktop.py` 自行启动后端的日志在 `data/logs/`：`desktop.log`、`server.out.log`、`server.err.log`。窗口启动失败时先看这三个文件。
+- 想彻底重启软件：若界面仍响应，先关闭 Qt 窗口（活动抓取/同步会尽量收尾），再运行 `tools\stop.ps1`（或 `powershell -ExecutionPolicy Bypass -File tools\stop.ps1`）停止后端，然后重新双击 exe。**不要对正在执行的重要导入/同步强行杀进程**。
+- 只想重启 Qt 前端而保留后端：关闭窗口，再执行 `python -X utf8 -m qt_app.main` 或双击 exe（会复用健康后端）。
+- 后端健康检查：`Invoke-RestMethod http://127.0.0.1:8788/api/health`，应返回 `ok: true`、`service: 画师档案库`。
+- 若 PyQt5 缺失，`desktop.py` 会弹窗提示安装 `PyQt5`；安装后重新启动。
+
+---
+
+## 4. 界面导览
+
+顶部固定导航（从左到右）：**画师档案 / 关注列表 / 爬虫抓取 / Eagle 归档 / 设置**。右上角是后端状态与刷新。快捷键：`Ctrl+1..5` 切换页面，`Ctrl+R` 或 `F5` 刷新当前页。
+
+### 4.1 画师档案（首页）
+
+![画师档案（1440×900）](app/screenshots/qt/audit/audit_artists.png)
+
+- **左侧栏**：收藏夹（内置浏览、喜爱、精选、归档及自定义夹，计数徽标）；底部「新建收藏夹」；右键收藏夹可重命名（浏览夹不可改）。列表按收藏夹筛选。
+- **顶部工具条**：搜索（名称/别名/平台账号/标签等，支持即时过滤）、平台筛选（全部/Pixiv/X、Twitter/Bilibili/微博/小红书等按实际数据出现）、排序、总数/当前筛选数。
+- **卡片**：封面区显示代表作图片（保持比例留白，不裁切；无代表作显示占位）；姓名区独立显示**圆形头像**、姓名、平台徽标与作品数；已进入爬虫目标有标记。
+- **交互**：左键选中卡片，右键打开「加入收藏夹 / 从当前夹移除 / …」菜单；拖动卡片到某收藏夹完成归类；点击选区空白处或「清空选择」取消多选。可多选后批量操作（见工具条提示）。
+- **大图/详情**：点击作品格或卡片封面打开 Qt 原生查看器（`ViewerWindow`）大图查看，支持缩放/适配、上一张/下一张、左右方向键；静态图查看保留，`.webm/.mp4` 视频条目走 **ffmpeg→GIF 备用解码**（真 Windows QPA 10:30 实测仍失败于原生 QMediaPlayer 解码：InvalidMedia `0x80040266`、无帧/无进度；备用路径真桌面 22/22；见 §4.2、§10.4.1）。详情弹窗（ArtistDetailDialog）以三栏布局展示：
+  - 左栏：头像、姓名/平台、账号 ID、社交/自定义链接（右键或点击复制/打开）、简介、收藏与置顶、所属收藏夹下拉、代表作；
+  - 中栏：完整作品格与分页；点开大图查看；
+  - 右栏：爬虫目标输入（输入目标账号/搜索词后「保存并开始抓取」）、重抓信息、移出爬虫、删除画师（带确认）；
+  - 此外有 Eagle 关联下拉/刷新/保存/解除。**Qt 详情为只读展示分类标签，不提供编辑二级分类、手动改主分类或运行 DSH 分类的按钮**；登录 Cookie 在「设置」页（含「浏览器登录」入口）。
+
+### 4.2 作品查看器
+
+- 左/右方向键切换同组作品，`Esc` 关闭，滚轮或按钮缩放/恢复适配；`ViewerWindow` 为不透明顶层窗口（避免底层窗口文字串到查看器上）。
+- 本地原图加载；支持常见静态图（JPG/PNG/WebP/GIF 等）的缩放、平移与复制。缺失/损坏媒体显示可理解的占位，而不是让整页报错。后端 `/media/**` 对 `.webm` 提供 `video/webm` 与 Range/206。**视频条目（`.webm/.mp4`）**：默认走 Qt 原生 `QMediaPlayer/QVideoWidget`；**真 Windows QPA 实测（10:22–10:32）原生播放器对本地 H.264 MP4（无声/带 AAC）与 VP9 WebM 全部失败**（`LoadingMedia→InvalidMedia(8)→NoMedia`、`error=1`、`errorString=''`、`duration=0`、无 position 进度、`QVideoProbe` 0 帧、真实屏幕三帧像素差 0.0；stderr `DirectShowPlayerService::doRender: Unresolved error code 0x80040266 (IDispatch error #102)`），**原生实播未通过**。查看器实际自动走 **ffmpeg→临时 GIF→QMovie** 备用解码；**真 Windows QPA 真桌面可见窗口 viewer probe 22/22 PASS、errors=0**（10:30:51，`tools/_probe/qt_viewer/video_probe_results.json`、`video_probe.log`）：1440×900 可见窗口、QMovie 23 帧由 frame 5→12、状态栏「备用解码 · 正在播放」、真实桌面截屏视频区域两帧像素平均差 **2.517**、暂停/恢复、坏片错误页（`Error opening input files: Invalid data found when processing input`）、无 ffmpeg 中文提示（`备用解码失败：未找到备用解码器（ffmpeg）。请安装 ffmpeg 并加入 PATH，或点击“打开原帖”观看。` 并保留重试/打开原帖）、重试、切回静态、关闭清理临时 GIF 目录残留 0；`QMediaPlayer.errorString()` 在本机为空，UI 用中文兜底「系统播放器无法解码此视频」。静态回归 `probe_viewer.py` **59/59 PASS、errors=0**（10:31:58）；旧 09:24 offscreen 视频 **19/19**（10:32:13，隔离 `offscreen/` 保留）。新截图 [`viewer_video_windows.png`](app/screenshots/qt/viewer_video_windows.png)、[`viewer_video_windows_error.png`](app/screenshots/qt/viewer_video_windows_error.png)、[`viewer_video_windows_no_ffmpeg.png`](app/screenshots/qt/viewer_video_windows_no_ffmpeg.png)（均 1440×900，真桌面抓屏）；旧 [`viewer_video.png`](app/screenshots/qt/viewer_video.png)、[`viewer_1440.png`](app/screenshots/qt/viewer_1440.png)、[`viewer_zoomed.png`](app/screenshots/qt/viewer_zoomed.png) 保留未改。证据为 viewer-dev 探针；docs-qa 10:38–10:40 只读核对了 native/video/static/offscreen JSON、日志、截图尺寸/哈希/内容，未代跑真实桌面探针；真实库视频数据/真实抓取未由此验证，详见 [`docs/qt-verification.md`](docs/qt-verification.md) §10.4/§10.4.1。
+
+### 4.3 关注列表
+
+![关注列表（1440×900）](app/screenshots/qt/audit/audit_following.png)
+
+- 顶部四个统计卡：总关注、新采集、已入档、抓取失败；下方是平台标签页（全部/Pixiv/X、Twitter/Bilibili/…，数量为 0 的平台可能不显示）、状态下拉（全部状态/未入档/已入档/新采集/已归档/抓取失败）、搜索框。
+- 每页 40 位；行内头像、姓名、平台、账号与简介/更新时间；右侧按钮按状态显示（详见第 5 节）。
+- 批量按钮：**重试失败**（当前筛选内抓取失败者）、**更新预览**（当前筛选内可预览且未入档/已入档者；排除小红书）、**加入档案**（当前筛选内未入档者）；右侧「刷新」重新读取列表。
+
+### 4.4 爬虫抓取
+
+![爬虫抓取（1440×900）](app/screenshots/qt/audit/audit_crawler.png)
+
+- 顶部平台筛选条给出八个来源及抓取数量；下方列出已建档的爬虫目标（头像、姓名、平台账号、作品数、上次抓取时间/状态、目标标签）。
+- 点击卡片/「打开档案」进入画师详情；「查看作品」打开该画师作品灯箱；顶部「开始抓取」重跑抓取，完成后会触发 Eagle 同步（若启用/已有同步状态，可在 Eagle 页面查看）；抓取进度/错误在页面状态条显示。
+- 抓取规则、各平台限制见第 6 节与 [`docs/following.md`](docs/following.md)、归档说明。
+
+### 4.5 Eagle 归档
+
+![Eagle 归档（1440×900）](app/screenshots/qt/audit/audit_eagle.png)
+
+- 顶部统计：Eagle 文件夹总数、已关联画师数、根目录内数量（如已绑定根文件夹）；下方只读说明、绑定根 ID、筛选芯片（全部 / 已关联 / 未关联 / 根内）、搜索与文件夹列表，显示每个 Eagle 文件夹名、是否已关联到某位画师、作品数等。
+- **可读而不强制写**：浏览/关联画师不会自动把作品写入真实 Eagle；真正写 Eagle 发生在「同步」操作。Eagle 页页头另有「检测并修复图片」：先调用 `POST /api/eagle/repair-images {"dry_run": true}` 只读检测；仅当发现破损且你在确认框中明确同意后，才发送 `{"dry_run": false}` 重新下载修复。检测/修复失败保留失败项并可重试，不会把未修复说成成功；修复也不等于同步到 Eagle。同步记录在 `data/eagle_state.json`。**10:45 起检测/修复扫描范围还包括已建档画师的本地代表作预览（curated/imported，去重；avatar 不纳入）；Eagle 库内副本/缩略图不在范围内。**
+
+### 4.6 设置
+
+![设置（1440×900）](app/screenshots/qt/audit/audit_settings.png)
+
+- **自动同步与自动抓取**：启用自动同步、启用自动抓取（来源复选框）、间隔（小时）等；保存后生效。后端由 `--no-scheduler` 启动时不会自动跑。
+- **安全模式**：勾选后过滤可能含 R18 的媒体；红利/敏感平台（如 Pixiv R18）能否抓到还取决于你的平台账号/设置与来源。
+- **登录 Cookie（进阶）**：Pixiv、Twitter/X、微博三行各有「浏览器登录」按钮（进行中显示「取消登录」），调用 `POST /api/crawler-auth/login` 并由后端打开真实浏览器登录窗口；页面按约 1 秒间隔查询 `GET /api/crawler-auth/login`，成功自动保存并刷新「已配置」状态，取消/失败/超时会给出中文提示，不显示 Cookie 明文。仍可手动粘贴 Cookie 后保存；全部只存本机 `<data>/crawler_auth.json`。**真实账号登录需你自己在浏览器窗口完成**；自动化仅覆盖 fake API 的启动/轮询/成功/取消/忙时禁用与真实 8788 只读登录状态 `idle`，未宣称已完成真实账号登录。
+- **Chrome 关注采集插件**：显示扩展目录/插件路径，提供复制路径与「打开关注列表」；真实采集需要你在 Chrome 中登录平台并打开关注页。
+- **关于/数据**：显示项目路径、数据位置、版本等；README/API 见本文件。
+
+---
+
+## 5. Chrome 关注采集插件与关注列表
+
+关注列表解决的场景：某个平台里你关注了一长串画师，但只想把其中一部分收进本地档案，或想先生成预览再决定。浏览器插件负责「**在你已经登录的 Chrome 页面里采集当前页/全部关注**」，采集结果发给本机服务，Qt 内的关注列表负责「预览、加入档案、更新、移除」。
+
+### 5.1 安装插件（一次性）
+
+1. 解压/保留项目的 `extension/` 目录；如使用打包产物，可在 `dist/画师收集器-关注采集插件.zip` 找到扩展（由 `python -X utf8 tools/pack_extension.py` 生成，SHA 见发布记录）。
+2. 在 Chrome/Edge 打开 `chrome://extensions`，开启右上角「开发者模式」。
+3. 点「加载已解压的扩展程序」，选择 `extension/` 目录（不要选择 zip 内部；请先解压）。
+4. 建议把扩展固定到工具栏。弹窗底部「本地服务地址」默认 `http://127.0.0.1:8788`，点「保存并检测」确认连接；「打开关注列表」会在浏览器新标签页打开本地旧网页关注页（`/#/following`），不会唤起 Qt 窗口；日常请直接使用 Qt 关注列表。
+5. 扩展权限与字段说明见 [`extension/README.md`](extension/README.md)；它不发广告、不上传云端、不主动导出你的浏览器 Cookie；只读取你当前打开的关注页面的公开/可见资料，并把采集结果 POST 给 `http://127.0.0.1:8788/api/following/collect`。
+
+### 5.2 采集步骤
+
+1. 先启动画师收集器（exe 或 `python app\desktop.py`），确认后端健康。
+2. 在 **Chrome** 中登录你想采集的平台（例如 Pixiv、X/Twitter、Bilibili、微博、小红书、ArtStation、米画师）。**真实登录必须由你在 Chrome 里亲自操作**；本项目不代你登录，也不保存你的平台密码。
+3. 打开该平台的「关注/正在关注」页面（如 Pixiv 的关注用户列表、X 的 Following）。让列表滚动加载出你想采集的人。
+4. 点扩展工具栏图标：
+   - **获取本页**：采集当前已加载到页面里的关注用户，适合先试一位或当前视口/当前页；
+   - **获取全部**：插件会按平台适配器翻页/滚动采集关注列表（受平台实际分页、登录状态、限流影响；失败会给出可读提示，不会无限重试）。
+5. 成功提示会包含新增/更新/去重后的数量；随后在 Qt 的**关注列表**页点「刷新」即可看到。采集是增量的：同一用户按平台 + 用户 ID 去重，重复采集不会产生重复行，已入档/归档标记不会因再次采集丢失。
+6. 平台支持与限制：
+
+| 平台 | 关注采集支持 | 说明 / 限制 |
+| --- | --- | --- |
+| Pixiv | ✅ 本页 / 全部 | 使用已登录会话读取关注用户分页；分页修复后支持多页。遇登录失效/验证码需在 Chrome 重新登录/完成验证。 |
+| Twitter / X | ✅ 本页 / 全部 | 受 X 页面结构与限流影响；未登录/受保护账号可能只能采到部分。 |
+| Bilibili | ✅ 本页 / 全部 | 以实际适配器可读页面为准；接口变更可能影响。 |
+| 微博 | ✅ 本页 / 全部 | 需已登录；关注页动态加载/反爬可能使「全部」不完整，可多次获取本页。 |
+| 小红书 | ✅ 仅采集关注/用户资料；**预览仅头像** | 采集器会把小红书条目送入列表，但更新预览时自动排除（`skipped`），不会从主页批量抓作品；只能先用「加入档案」保留头像与资料。作品展示请用爬虫/手动添加。 |
+| ArtStation | ✅ 本页 / 全部（以扩展适配器支持为准） | 站点结构/反爬变化可能导致抓取不全。 |
+| 米画师 | ✅ 本页 / 全部（以扩展适配器支持为准） | 同上；受限页面可能需要重新登录。 |
+| **Gelbooru** | ❌ 不支持关注列表 | Gelbooru 没有“关注用户列表”概念（账号收藏夹/标签订阅不是关注列表）；不要期待插件在 Gelbooru 上采集关注。Gelbooru 仅作为作品爬虫来源，且需要本机 Grabber CLI（见第 6 节）。 |
+
+> 提醒：真实平台登录采集的最终可用性依赖平台当时页面/风控/账号状态，**自动化测试只能覆盖适配器逻辑、模拟页面与本机接口，不等于任意真实账号都能无阻采集**。真实冒烟由你/Lead 在浏览器中完成，结果与限制记录在 [`docs/following-verification.md`](docs/following-verification.md)。
+
+### 5.3 在 Qt 关注列表中操作
+
+| 你想做的事 | 操作 |
+| --- | --- |
+| 查看新采集的人 | 进入「关注列表」，点右上「刷新」。新采集的通常处于「未入档」。 |
+| 筛选 | 用平台标签、状态下拉（全部状态/未入档/已入档/新采集/已归档/抓取失败）和搜索框；右侧显示筛选命中数与未入档数。 |
+| **加入档案** | 行内「加入档案」加入单个（只保存头像与基本资料）；「加入档案」批量按钮按当前筛选把未入档者分批加入（每批顺序执行，可取消）；成功后该行显示「打开档案」，状态变已入档，计数更新。 |
+| **更新预览** | 行内「更新预览图」或批量「更新预览」仅生成/刷新预览图（不会自动把整个关注列表都入档；**未入档者会先自动建档**，这是为保证预览能落到档案/媒体目录）。每批最多 4 位顺序执行，可取消；失败会保留旧预览并标记抓取失败，之后行内按钮变为「重试抓取」。批量「重试失败」只重试当前筛选内抓取失败者。 |
+| 查看已入档画师 | 行内「打开档案」（或爬虫页卡片）打开详情；会切换到画师档案/详情，仍可返回关注列表。 |
+| 移除关注记录 | 行内「移除记录」。**只删关注列表里的这一条，不会删除已创建的画师档案、作品或预览图**；如需删画师请在画师详情里另行删除。 |
+| 取消批量 | 批量进行中可在进度区域取消当前批次；已完成的批次不回滚，未开始的停止。 |
+| 刷新失败 | 失败行保留上次成功预览与资料，错误信息可读；点「重试抓取」；若平台登录过期，先在 Chrome 重新登录再采一次/重试。 |
+
+- 手动更新预览时若失败：原条目仍在，不会丢头像/关注记录；后台会保留上一次可用的预览与 `preview_error` 供重试；未入档自动建档失败/预览完全无图时可能仅保留头像占位并可重试。
+- 真实后端会调用平台抓取/公开页面；**离线验收用隔离副本与 mock，不依赖外网**。若平台要求登录，预览可能失败并在界面提示；这不是把记录删掉的理由，先重试或先加入档案。
+
+### 5.4 关注数据文件
+
+- 关注列表存于 `data/following_inbox.json`（统一 JSON，不再依赖旧版零散缓存）。每条含平台/用户 ID/姓名/头像 URL/简介/关注页来源/采集时间/是否已入档/关联 `artist_id`/预览更新时间/预览错误等字段。迁移/损坏时的恢复策略见后端模块与 [`docs/following.md`](docs/following.md)「数据与排障」。请勿手工编辑正在运行的文件；备份后再改。
+
+### 5.5 关注 API 摘要
+
+- `POST /api/following/collect`：接收扩展采集的条目，按平台+用户 ID 去重合并，返回新增/更新/跳过计数；无效单条会跳过并报告，不让整批失败。
+- `GET /api/following`：读取收件箱（含条目、统计、更新时间；支持筛选参数由后端定义）。
+- `POST /api/following/import`：将关注条目加入档案（单条/批量，返回结果）；不做重复建档。
+- `POST /api/following/refresh`：手动更新预览（可指定 ID；未入档先自动入档；失败保留旧预览并记录错误；小红书 `skipped`）。
+- `POST /api/following/remove`：只移除关注记录，不删档案/媒体。
+- 具体字段与错误码以 [`docs/following-verification.md`](docs/following-verification.md) 和 `app/following.py` 为准；不要从未经校验的响应猜测字段名。
+
+---
+
+## 6. 八个来源与抓取边界
+
+后端 `app/crawlers/` 支持八站。插件关注采集与爬虫作品抓取是两套逻辑，不要混用：
+
+| 来源 | 用途与说明 |
+| --- | --- |
+| **Pixiv** | 画师档案/作品、爬虫与预览；R18 内容需账号设置/R18 开关，并由 `safe_mode` 进一步过滤。 |
+| **Twitter / X** | 画师资料、媒体推文与预览；受实例风控/限流影响。 |
+| **Gelbooru** | 仅作品爬虫；依赖本机 Grabber CLI（Grabber.exe 路径配置/自动查找），以 `--ignore-error --no-login --json` 调用，超时约 240 秒；**没有关注列表**。 |
+| **ArtStation** | 仅公开封面/资料，不做详情全量；若需更多内容用其公开链接或手动。 |
+| **Bilibili** | 公开动态/opus、账号信息与媒体；以当时接口可达为准。 |
+| **米画师** | 浏览器辅助/公开页面解析；受登录与页面变更影响。 |
+| **微博** | 浏览器辅助/公开页面；需登录 Cookie 时可在设置（或旧网页）保存；可能触发验证。 |
+| **小红书** | 仅带 `xsec_token` 的公开单篇作品可抓；**不支持主页全量**；关注条目预览仅保留头像（自动跳过）。 |
+
+- 抓取需要网络；离线环境可在隔离副本用注入/mock 验收。
+- `safe_mode` 开启后会过滤可能含 R18 的媒体，但无法保证平台把 R18 正确标注；请自行判断访问与保存合法性，遵守各平台条款与当地法律。
+- 抓取结果/失败会记录状态；不要把平台临时验证码/限流误认为程序崩溃。具体排障见 `docs/following.md` 与归档。
+
+---
+
+## 7. Eagle 归档
+
+- 数据：`data/eagle_state.json` 记录已绑定根文件夹、画师关联文件夹与导入结果；真实 Eagle 文件夹/条目由本机 Eagle 应用提供，本软件不强行创建/修改真实文件夹（关联操作只在用户主动保存时写入状态；Eagle 同步按你的设置执行）。
+- 同步完成后，界面/状态显示已导入数量、失败项和上次时间。遇到 Eagle 未运行、目录无权限、文件夹被删等，会报告错误并保留待重试状态；重新同步不会重复导入已有条目（按状态与去重规则）。
+- 媒体修复：当作品索引/预览文件损坏或缺失时，可在 Qt Eagle 页点「检测并修复图片」（先只读检测，确认后才修复），或直接使用后端媒体修复接口 `POST /api/eagle/repair-images`（`app/media_repair.py`，契约见 [`docs/media-repair.md`](docs/media-repair.md)）。`{"dry_run": true}` 只读报告、不落盘不发下载；真实修复只重建可修复的媒体文件并保留失败项供重试，不会把损坏伪装成修复成功。真实执行恒返回 HTTP 200，是否成功看响应 `ok`/`repaired`/`failed`。修复与 Eagle 同步是分开的，修复后按需手动同步。**覆盖范围（10:45 起）：crawler 完整作品 + curated/imported 档案的本地代表作预览；不修 Eagle 库副本/缩略图。全量扫描当前耗时偏长，路由回归有 1 项 30s 超时待修（见 §交付后补丁追记与 `docs/media-repair.md` §1.1）。真实 `data/` 不应在验收中写入；验收使用隔离副本。**
+- `.webm` 媒体：爬虫/媒体修复的存储与静态服务支持（`.webm` 白名单、`video/webm`、单段 Range→206、不可满足→416）。Qt 查看器支持 `.webm/.mp4` 条目：**真 Windows QPA 实测（10:30）原生 QMediaPlayer 仍解码失败（InvalidMedia / 0x80040266，无帧、无进度、屏幕像素差 0）**；实际可用为 **ffmpeg→GIF→QMovie 备用解码，真桌面真 QPA 22/22 PASS**（暂停/恢复/坏片错误/无 ffmpeg 中文提示/重试/切回静态/退出清理），静态回归 59/59，旧 offscreen 19/19 保留；详见 [`docs/qt-verification.md`](docs/qt-verification.md) §10.4.1 与 [`tools/_probe/qt_viewer/README.md`](tools/_probe/qt_viewer/README.md)。
+
+---
+
+## 8. 数据与目录
+
+运行时数据默认位于项目 `data/`（服务器可用 `--data-dir`、`--media-dir` 指向隔离目录）。常用：
+
+| 路径 | 内容 |
+| --- | --- |
+| `data/curated.json` | 已建档画师（档案、分类、收藏夹/置顶、代表作索引等）；**手工编辑前备份并停服务**。 |
+| `data/following_inbox.json` | 关注列表收件箱（见第 5 节）。 |
+| `data/crawler_state.json` | 爬虫目标与抓取状态。 |
+| `data/settings.json` | 设置；`enabled` 控制自动同步、`sync_eagle` 控制自动写 Eagle、`safe_mode` 安全模式、`sources` 抓取来源、间隔等。隔离验收中务必设为 `enabled=false, sync_eagle=false`。 |
+| `data/crawler_auth.json` | 三个平台的 Cookie（仅本机，敏感，勿分享/勿提交）；服务只回报是否已配置。 |
+| `data/eagle_state.json` | Eagle 根/关联/同步状态。 |
+| `data/media/` | 原图、头像、预览图等媒体（按作品/哈希/画师分层；不要随意移动）；可能另有 `media` 根下缓存，以 `--media-dir` 与后端常量/文档为准。 |
+| `data/logs/` | 桌面启动、抓取、DSH 分类运行等日志；可能含 URL/平台账号但不应含明文 Cookie。 |
+| `app/screenshots/qt/` | Qt 最终界面与查看器截图（主证据）。 |
+| `app/screenshots/following-docs/`、`app/screenshots/new-requirements-qa/` 等 | 旧网页/following 验收历史截图，仅作历史参考。 |
+| `dist/画师收集器-关注采集插件.zip` | 扩展打包产物。 |
+| `tools/pack_extension.py` | 重新打包扩展并做白名单/体积校验。 |
+| `tools/build_launcher.py` | 重建/校验 exe。 |
+
+备份建议：停后端后复制整个 `data/`（至少 `curated.json`、`following_inbox.json`、`eagle_state.json`、`settings.json`、`crawler_state.json` 与 `crawler_auth.json` 若需要）；恢复时整目录还原并检查 Eagle 关联路径。项目不代你上传/同步到云端。
+
+**动态数据提醒**：真实库正在被你持续使用，本文不写死画师/作品数量。需要时读取 `/api/stats`、`/api/following`、`/api/eagle/folders`。例如：
+
+- 2026-12-19 07:16:44 只读快照：461 位 / 1,579 件；关注 679（新 220 / 已入档 459 / 失败 179）；爬虫 1 位 154 件；Eagle 859 个文件夹、2 个已关联；DSH 全量写回 195、持久 `classified_by=dsh` 185 位；媒体同步 `error` 状态（failed 5）。当日较早的旧网页版曾只有 27 位/155 预览/85 爬虫件/Eagle 2 夹，均已过时。
+- 2026-12-19 08:42:50 只读快照（用户仍在操作）：**461 位 / 1,869 件**；categories 未分类 251 / 已分类 210（with_subtags 210, missing_subtags 0）；following 679（新 219 / 已入档 460 / 失败 130，updated 07:30:41）；爬虫 1 位 154 件；Eagle 859 夹、已关联 2；Crawler Auth Pixiv/Twitter 已配置、Weibo 未配置；分类状态 done（mode missing_subtags，15/15）。数值只作时间点快照，交付时以实时接口为准。
+- 2026-12-19 09:15:04 交付前只读复核（健康 PID 11312，`ok=true`，用户仍可能继续操作）：**461 位 / 1,869 件**（last_updated 07:30:18）；categories 未分类 251 / 已分类 210 / with_subtags 210 / missing_subtags 0；following **679**（`new_count=219`、`archived_count=460`、`failed_count=130`，updated 07:30:41；全部 Pixiv）；爬虫 1 位 154 件、running=false（started 06:50:05 / finished 06:50:56）；Eagle 859 夹、linked_count=2、root `MXTHW8G7OPUXW`；Crawler Auth：Pixiv/Twitter 已配置（06:44:42 / 06:46:06）、Weibo 未配置；最近分类 run `20261219-072051-a06298` done、15/15。只读 GET，未写真实库/Eagle。
+- 2026-12-19 10:42 媒体覆盖只读 dry-run（eagle-dev 任务报告，docs-qa 只读核对日志；直接调用 `repair_images(dry_run=True)`，非 HTTP、未写文件）：**checked=2228 / healthy=2228 / broken=0 / would_repair=0 / failed=0**（crawler 172 + profiles 2056）。真实数据在任务期间仍在变化（10:38 新增 `pixiv_126793148` 的 18 件爬虫作品，故 crawler 由 154→172）；该时间点数字不应当作固定断言。证据 `tools/_eagle_repair_real_offline_dryrun.log`、`tools/_eagle_repair_coverage_report.md`。
+
+---
+
+## 9. 主要 API 摘要
+
+本地服务默认 `http://127.0.0.1:8788`，JSON API（`GET /api/health` 无需鉴权；仅本机，不对外暴露）。常用端点：
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /api/health` | 服务健康/版本/PID（桌面复用判断用 `service: 画师档案库`）。 |
+| `GET /api/stats` | 画师/作品/平台等总数。 |
+| `GET /api/categories` | 分类统计（total_artists、unclassified、classified、with_subtags、no_subtags、missing_subtags）。 |
+| `GET /api/folders` | 浏览收藏夹及数量。 |
+| `GET/POST/PATCH/DELETE /api/artists…` | 档案列表/详情/导入/修改/收藏夹/删除等（按后端路由；Qt 通过 `qt_app/api.py` 调用）。 |
+| `GET/POST /api/import` | 导入（旧网页批量导入入口仍属后端能力）。 |
+| `GET /api/feed` | 作品流/浏览辅助。 |
+| `GET/POST /api/settings` | 读取/保存设置（自动任务、安全模式、来源等）。 |
+| `GET /api/crawler`、`GET /api/crawler/status`、`POST /api/crawler/run` | 爬虫目标/状态/启动抓取。 |
+| `GET/POST /api/crawler-auth`、`POST /api/crawler-auth/login`（GET 状态/取消 POST …/cancel） | 平台 Cookie 配置；Qt 设置页「浏览器登录/取消登录」与旧网页登录窗口均调用这些接口，Qt 约 1 秒轮询状态，成功后自动保存并刷新；界面不回显明文。 |
+| `GET /api/eagle/status`、`GET /api/eagle/folders`、`POST /api/eagle/sync`、`POST /api/artists/<id>/eagle-folder` | Eagle 状态/只读文件夹/关联/同步。 |
+| `GET /api/sync/status`、`POST /api/sync` | 旧同步任务/触发。 |
+| `POST /api/classify/run`、`GET /api/classify/status`、`POST /api/classify/cancel` | 二级分类/DSH 自动补标（旧网页入口；Qt 不调用）。 |
+| `POST /api/eagle/repair-images` | 媒体损坏修复 dry-run/真实修复（已接线；仅 POST，业务失败仍返回 HTTP 200 并在 `ok/items` 中体现）；参数、状态与安全边界见 [`docs/media-repair.md`](docs/media-repair.md)。 |
+| `POST /api/following/collect`、`GET /api/following`、`POST /api/following/{import,refresh,remove}` | Chrome 扩展关注采集与关注列表操作（见第 5.5 节）。 |
+| `POST /api/open-url` | 在系统浏览器打开链接（仅 http/https 白名单）。 |
+
+- 后端默认只监听本机回环；`--host` 若放开需自行承担安全风险（Cookie/档案是明文本机数据，不要暴露到不可信网络）。
+- API 完整方法/错误码以 `app/server.py` 分派与对应模块为准；旧网页接口仍可能保留，但 UI 不再以旧页面为主。
+
+---
+
+## 10. 测试、验收与截图
+
+先在项目根目录、使用 `python -X utf8` 运行；只读数据检查可以直连真实库，任何**写入/抓取/Eagle/修复**验收必须使用隔离 data 副本与独立端口（例如 8797；不要碰正在使用的 8788）。
+
+```powershell
+# 数据一致性（只读；脚本实际位于 tools/）
+python -X utf8 tools\check_data.py
+
+# 扩展
+python -X utf8 tools\pack_extension.py --check
+python -X utf8 tools\test_extension_adapters.py
+python -X utf8 tools\test_following.py
+
+# Qt 原生界面：只读全页审计（默认只读真实 8788，写截图/JSON 到 app/screenshots/qt/；不要点写按钮）
+python -X utf8 tools\qt_ui_audit.py
+
+# Qt 详情弹窗功能验收（offscreen + 内存 Fake API，不连真实 8788、不写 data）
+python -X utf8 tools\test_qt_artist_dialog.py
+
+# 媒体修复（10:45 起 16 项；临时目录 + 本机 127.0.0.1 HTTP fixture + mock，不碰真实 data）
+python -X utf8 tools\test_media_repair.py
+
+# 媒体修复覆盖回归（docs-qa 10:50 独立：test_media_repair 16 + test_media_fixes 54 = 70 tests OK，20.072s；日志 tools/_docsqa_task23_media_tests.log）
+python -X utf8 -m unittest tools.test_media_repair tools.test_media_fixes
+
+# 交付后媒体安全补丁（10:07 历史：当时新增 4 + 原 media_fixes 54 + 原 media_repair 9 = 67 OK；media_repair 已扩至 16，现命令为 74 tests）
+python -X utf8 -m unittest tools.test_fetch_preserves_existing_media tools.test_media_fixes tools.test_media_repair
+
+# 媒体路由回归（docs-qa 10:51 独立重跑：PASSED=82 FAILED=1 TOTAL=83，空 body 全量修复 POST 超 30s；日志 tools/_docsqa_task23_media_routes.log；09:05 的 310/310 为旧历史）
+python -X utf8 tools/test_media_routes.py
+
+# 可选：历史网页版验收脚本（旧版 UI/断言，仅归档参考；不要对真实 8788 运行）
+# python -X utf8 tools\verify_following.py
+# python -X utf8 tools\verify_new_requirements.py
+# 旧 final_verify.py 绑定旧数据/旧网页断言，当前真实库不适用；详见归档
+```
+
+- **当前 Qt 验收与截图**：实际工具是 `tools/qt_ui_audit.py`（只读全页审计）与 `tools/test_qt_artist_dialog.py`（offscreen 弹窗功能）；另有 following-frontend 的内存 mock 证据在 `app/screenshots/qt/frontend/following_mock_evidence/`。最终页面审计图是 `audit_artists.png`、`audit_following.png`、`audit_crawler.png`、`audit_eagle.png`、`audit_settings.png`（1440×900），查看器是 `viewer_1440.png`、`viewer_zoomed.png`、`viewer_video.png` 及 10:30 真 Windows QPA 截图 `viewer_video_windows*.png`。**最新对比度审计（Lead 09:22:14 复跑）：5 页、167 按钮、0 low、0 errors、13 disabled、3 个只读交互 opened（输出 `app/screenshots/qt/audit-lead/`、JSON `data/logs/qt_ui_audit_lead.json`、日志 `data/logs/qt_ui_audit_lead.out`；`generated_at=09:22:11`）。** 修复前历史：docs-qa 09:17:51 为 2 low（`eagleFilter_in_root` 4.2、`settingsReset` 3.21），Lead 09:21 复跑仍为 2 low；Lead 09:22 改 `theme.py` tab 默认色 `#aeb6c4`、`settingsReset` 改 `#b6becb` 后归零。关注/设置 FakeApi mock 85/85 为 09:05 版本（09:10 后设置页新增浏览器登录未重跑该 mock，由 Lead/UI 证据与只读审计补充）；另有 Qt 详情 offscreen 281（Lead 09:25 复跑 281/281 exit0）、Lead 59/59+外壳 5/5 等不同口径，来源、时间戳与未覆盖项见 [`docs/qt-verification.md`](docs/qt-verification.md) §3/§10。**视频/静态查看器探针（viewer-dev，docs-qa 10:38–10:40 只读核对 JSON/日志/截图）：真 Windows QPA 回退 `video_probe_results.json` 22/22 PASS、errors=0（10:30:51）；静态回归 `probe_results.json` 59/59 PASS、errors=0（10:31:58）；旧 offscreen 视频 `offscreen/video_probe_results.json` 19/19（10:32:13）；原生 QMediaPlayer 在真 Windows QPA `native_raw_results.json` 仍全部失败（10:22:28）。证据在 `tools/_probe/qt_viewer/`，截图 `app/screenshots/qt/viewer_video_windows*.png`；旧 09:24 `probe_video.py` 19/19 与 `data/logs/_probe/qt_viewer/` 属历史 offscreen 证据，保留。**
+- **关注/扩展当前结果（docs-qa 09:14 独立复跑）**：`tools\test_following.py` → **PASSED 934 checks, FAILED 0，exit 0**（隔离副本/端口；日志 `tools/_docsqa_test_following.log`；三处旧基线阈值已由 following-backend 改为动态断言后全绿）；`tools\test_extension_adapters.py` → **25 通过 / 0 失败 / 0 跳过**（含本地 stub Chromium 扩展 smoke，不是真实平台登录采集）。注意这两个脚本是独立 CLI，**不要用 `python -m unittest` 调用**（会误报 Ran 0 tests）。详见 [`docs/following-verification.md`](docs/following-verification.md)。
+- **旧网页版历史**（仅归档参考，不代表当前）：`verify_new_requirements 204/204`、`verify_following 1218/1218`、`test_following 933/0`、`test_extension_adapters 22/0/0`、`test_crawler_login 833/0`、`test_media_fixes 54 OK`、`test_eagle_link 19 OK`、`test_subcategories 547/0`、`test_dsh_classify 16 OK`、旧 `final_verify 166/166`（基于 27 位/155 预览/85 爬虫/2 夹旧库与旧 UI）。完整命令/结果与旧截图路径见 [`docs/legacy-web/README.md`](docs/legacy-web/README.md) 与 `docs/legacy-web/*-verification.md`。
+- 旧 `tools/final_verify.py` 写死了旧库数值/旧网页 DOM，并会对真实 8788 做恢复式写操作；**当前不要对真实库运行**。是否保留/改成 Qt 版本以实际脚本与 `docs/qt-verification.md` 为准。
+- 真实外部采集（登录、验证码、限流、Eagle 桌面交互）不在可重复自动化覆盖范围内；需要人工冒烟，已知限制与未覆盖项须随验收报告更新。
+- **真实 `tools/check_data.py` 09:25 时点为 ALL OK（历史快照；最新 10:07:48 复核见下文补丁项）**：docs-qa 09:25 只读实跑 `python -X utf8 tools/check_data.py` → **exit 0**，末行 `ALL OK: curated 图片/字段完整，raw 结构完整`（日志 `tools/_docsqa_check_data_final.log`）。Lead 09:18 修同名不同 id 的伴生 warning 并同步 raw count 元数据（xhs 1、pixiv 11、extra 7），真实库同时点 461 位/1869 works。仍有 129 位 following 待刷新/头像 pending 等 warning（用户未完成条目的正常提示，不是 problem）。**历史**：09:17 曾 exit 1、`PROBLEMS (3)`（重名「柊」两个不同 Pixiv id 32344906/32013381 + xhs/pixiv raw count 陈旧），已由 Lead 修复；不要把历史 3 problems 当现状，也不要把 ALL OK 解读为所有 following 都已抓取/Eagle 已同步。详见 [`docs/qt-verification.md`](docs/qt-verification.md) §10.6。
+- **交付后数据安全补丁（10:00 前后，晚于 09:34 的 09:xx 结果；最新口径）**：Lead 已修复 09:40 预览刷新失败清空 `蕾克Rike` 媒体目录的问题并恢复 7 图（§上文补丁小节）；docs-qa 10:07:48 独立复跑媒体安全测试 **67/67 OK**，10:07:48 真实 `check_data` **ALL OK（462 位 / 2056 件）**，10:08–10:09 只读确认 7/7 媒体 HTTP 200（4,426,270 B）且哈希与本地一致，真实健康接口 PID **15252**（10:09:16）。详见 [`docs/qt-verification.md`](docs/qt-verification.md) §11。
+- **Eagle 破图修复覆盖扩展（10:45–10:55，晚于 10:07；最新媒体修复口径）**：`repair_images` 覆盖 crawler 完整作品 + curated/imported 的本地代表作预览（去重，avatar 排除）；真实只读离线 dry-run 10:42 为 **2228 checked / 2228 healthy / 0 broken**（crawler 172 + profiles 2056；真实数据仍动态变化）。owner 报 16/16 + 54/54；docs-qa **10:50 独立 unittest 70/70 OK**；但 **10:51 独立 `test_media_routes.py` 为 82 PASS / 1 FAIL（TimeoutError，默认全量修复超 30s）**，已报 eagle-dev/cate-backend/Lead 待修，旧 310/310 只是历史。Eagle 库副本/缩略图不在修复范围（只读探测 152+16 条目均健康；根 152 与期望 154 的结构差异属同步对账，不是坏图）；docs-qa 未向真实 8788 发 repair POST、未写真实 data/Eagle。详见 [`docs/media-repair.md`](docs/media-repair.md) §1.1 与 [`docs/qt-verification.md`](docs/qt-verification.md) §10.3.1。
+
+---
+
+## 11. 已知限制与注意事项
+
+- **Qt 版缺口**：无移动端响应式（原 390×844 仅旧网页有）；无旧首页 hero/独立画廊；Qt 详情不提供二级分类编辑、DSH 分类运行、手动改主分类；Qt 设置页已支持浏览器登录（见 §4.6），但真实平台登录/验证码/会话有效期仍需用户自行完成，且不能通过自动化冒烟替代。旧网页入口和后端仍在，历史页面不随 Qt 重做。
+- **Qt 视频播放限制**：真 Windows QPA（10:22–10:32）实测原生 `QMediaPlayer` 对测试 H.264 MP4（无声/带 AAC）与 VP9 WebM 仍全部解码失败（`InvalidMedia` / `0x80040266`，无帧/无进度/真实屏幕像素差 0），**原生实播未通过**；实际可用的是 **ffmpeg→临时 GIF→QMovie** 回退（本机依赖 ffmpeg；真桌面 viewer probe **22/22**，坏片/无 ffmpeg 中文提示/远程失效/无媒体错误、重试、切静态、退出清理均已测；旧 offscreen 19/19 保留为历史）。没有宣称原生视频实播通过；真实库视频数据/真实抓取未做；旧网页 `<video>` 只属历史归档。详见 §10.4.1。
+- **真实关注采集**：必须由用户在 Chrome 登录的平台关注页操作；插件采集的是页面已渲染/可翻页的数据，平台改版、验证码、限流、私密账号会导致部分或全部失败；X、微博、米画师、ArtStation 等页面变化快，适配器需随站点更新。Gelbooru 无关注列表；小红书预览仅头像且不做主页全量。
+- **平台合规与内容**：R18/敏感内容取决于平台设置与 `safe_mode`，不保证全部过滤；请遵守平台条款与当地法律，不抓取/保存无权内容。
+- **Eagle**：Qt 页面可读文件夹与状态，真实写入依赖已安装并运行的 Eagle 与正确根目录；关联/同步可能因 Eagle 目录不存在/权限/版本失败，需人工处理失败项。真实 Eagle 写入在验收中已隔离/mock，除用户主动操作外不代表已验证真实同步。
+- **隐私**：`data/`、`crawler_auth.json`、日志、Eagle 路径均为本机敏感数据；不要打包分享 `data/` 或 Cookie。扩展不应导出浏览器 Cookie；若看到包含明文 Cookie 的日志请報告。
+- **浏览器登录**：Qt 设置页发起的是本机真实浏览器登录窗口（只使用你自己账号），后端只在成功后保存 Cookie；自动化验证了 fake API 流程，真实窗口登录需用户实操。若登录失败/取消/超时，界面会中文提示且不会把旧状态伪装成成功。
+- **性能**：大量关注/预览更新为分批顺序执行（每批约 4 位）可取消；中途取消不会回滚已完成项；抓取与平台网络速度相关，等待时不要重复点击。
+- **旧数据/快照**：旧文档的数字、截图（含 27 位/155 预览/85 爬虫/Eagle 2 夹、旧 390 移动界面、网页验收计数）只保存在 `docs/legacy-web/`；不要拼成当前结论。
+- **真实库并发/DSH**：历史上曾出现用户批量导入与 DSH 分类同时运行导致旧快照覆盖 10 位分类结果（07:16 只读快照持久 185 位、后续 07:24 已确认全量补齐到 210/215 相关记录见验收历史）；运行批量导入/Eagle 同步/分类时建议先后进行，完成前不要强行关闭应用。真实当日补标任务 `20261219-072051-a06298` 最终 15/15 done（07:24:06）。
+- **交付后数据安全补丁的边界（10:00 前后）**：`app/importers.py` 快照/提交/回滚只保护当时目标媒体目录顶层的旧文件，保护的是“上一次可用媒体”；刷新失败本身仍可能失败，不保证拿到新预览。它不防人工删库、磁盘损坏或多写者并发；Pixiv/Twitter/XHS 的离线回归不能替代真实外网与账号冒烟。详见 [`docs/qt-verification.md`](docs/qt-verification.md) §11。
+- **桌面/端口**：一个数据目录只应有一个写入服务；`--no-scheduler` 仅用于隔离验收；验收结束请停止临时服务并清理临时目录，勿留下端口占用。
+
+---
+
+## 12. 文档索引
+
+- [`docs/qt-verification.md`](docs/qt-verification.md)：Qt 原生版最终验收（命令、通过/失败数、截图、未覆盖项、历史对照）。
+- [`docs/following.md`](docs/following.md)：Chrome 插件关注采集 + Qt 关注列表用户手册/排障/平台限制。
+- [`docs/following-verification.md`](docs/following-verification.md)：关注功能独立验收（含旧网页版历史归档指引；当前 Qt 验收见上）。
+- [`docs/new-requirements-verification.md`](docs/new-requirements-verification.md)：旧网页新需求验收报告（历史归档副本在 `docs/legacy-web/`）。
+- [`docs/media-repair.md`](docs/media-repair.md)：媒体损坏修复与 `.webm` 动图说明、API、验证。
+- [`docs/legacy-web/`](docs/legacy-web/)：旧网页版完整 README、following 手册、following/new-requirements 验收报告（历史）。
+- [`extension/README.md`](extension/README.md)：Chrome 扩展安装/权限/平台适配/开发。
+- [`launcher/README.md`](launcher/README.md)：exe 构建、哈希、自启动、`--check`/`--debug`、故障排查。
+- `docs/following-extension-spec.md`：关注采集契约（开发规格；用户无需读）。
+- 代码入口：`app/desktop.py`（桌面启动）、`app/server.py`（本地 API）、`qt_app/`（Qt 界面）、`app/following.py`、`app/media_repair.py`、`extension/`、`tools/`。
