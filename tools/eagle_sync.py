@@ -1494,7 +1494,13 @@ def enumerate_root_items(root_id: str, tree: Optional[Dict[str, Any]] = None) ->
 
 
 def get_items_by_ids(ids: Sequence[str], timeout: float = 30.0) -> Dict[str, Dict[str, Any]]:
-    """按 id 批量查询 live 条目（可发现根外/被移动的期望条目）。"""
+    """按 id 批量查询 live 条目（可发现根外/被移动的期望条目）。
+
+    Eagle 的 `/api/v2/item/get` 对 `ids` 数组查询存在兼容问题：某些较长 id
+    （如 `full_9304c1b2_...`）在数组里查不到，但用单个 `id` 查询可以正常返回。
+    因此批量查询后对缺失 id 逐个用 `{"id": iid}` 兜底，避免把实际存在的条目
+    误判为缺失而反复恢复/报失败。
+    """
     result: Dict[str, Dict[str, Any]] = {}
     ids_list = [str(i) for i in ids]
     for start in range(0, len(ids_list), 100):
@@ -1513,6 +1519,25 @@ def get_items_by_ids(ids: Sequence[str], timeout: float = 30.0) -> Dict[str, Dic
             iid = str(item.get("id") or "")
             if iid and iid in chunk:
                 result[iid] = item
+    missing = [i for i in ids_list if i not in result]
+    for iid in missing:
+        try:
+            data = eagle_call(
+                "POST",
+                "/api/v2/item/get",
+                {"id": iid, "fields": ITEM_FIELDS},
+                timeout=min(float(timeout), 12.0),
+                attempts=2,
+                backoff=0.4,
+            )
+        except EagleError:
+            continue
+        for item in _extract_items(data):
+            if item.get("isDeleted"):
+                continue
+            if str(item.get("id") or "") == iid:
+                result[iid] = item
+                break
     return result
 
 

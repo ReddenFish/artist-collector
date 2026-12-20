@@ -1797,6 +1797,21 @@ def _chrome_candidate_key(platform: str, work: Mapping[str, Any], index: int, ha
     return "twitter_%s_%d" % (stem, index + 1)
 
 
+def _pixiv_base_ids(works: Iterable[Any]) -> set[str]:
+    """旧 Pixiv 作品的基础 illust ID 集合（多图页 pixiv_<id>_pN 归一到 <id>）。"""
+    out: set[str] = set()
+    for work in works or []:
+        if not isinstance(work, Mapping):
+            continue
+        text = " ".join(
+            str(work.get(field) or "")
+            for field in ("key", "work_id", "url", "album_id", "image", "thumb")
+        )
+        for match in re.finditer(r"(?:pixiv_|/artworks/)(\d+)", text, re.I):
+            out.add(match.group(1))
+    return out
+
+
 def _crawl_chrome_source(
     client: _HttpClient,
     platform: str,
@@ -1810,12 +1825,13 @@ def _crawl_chrome_source(
     cancel_event: Optional[Any] = None,
     since: str = "",
     previous_identities: Optional[set[str]] = None,
+    known_ids: Optional[set[str]] = None,
 ) -> tuple[list[dict[str, Any]], list[str], str, bool]:
     """task-57：X/Pixiv 的 Chrome 登录态采集来源。
 
     * Chrome 已经在线时，collect 失败直接报错，不回退匿名 FxTwitter/Pixiv 直连。
     * 下载仍复用 `_download_candidates`（全局单线程 + 限速），产物结构与旧来源一致。
-    * 图片上限：X 最多 120 张、Pixiv 最多 96 张，同时尊重 max_works/limit。
+    * 图片上限：X 最多 120 张、Pixiv 最多 500 张（全量 ID 模式），同时尊重 max_works/limit。
     """
     label = "Twitter/X" if platform == "twitter" else "Pixiv"
     errors: list[str] = []
@@ -1825,7 +1841,7 @@ def _crawl_chrome_source(
     skipped_sensitive = 0
     if not _chrome_bridge_ready():
         return [], ["Chrome 登录态采集通道未连接，无法使用 Chrome 采集。"], "", True
-    hard_cap = 120 if platform == "twitter" else 96
+    hard_cap = 120 if platform == "twitter" else 500
     try:
         requested_limit = int(limit or 0)
     except (TypeError, ValueError):
@@ -1873,6 +1889,7 @@ def _crawl_chrome_source(
                 include_r18=not safe_mode,
                 cancel_event=cancel_event,
                 since=str(since or ""),
+                known_ids=sorted(known_ids) if (platform == "pixiv" and known_ids) else None,
             )
         except Exception as exc:  # noqa: BLE001 - Chrome 已连接但失败：记错误、绝不匿名回退
             cancelled_cls = getattr(_chrome_bridge, "ChromeBridgeCancelled", ())
@@ -2034,7 +2051,9 @@ def _crawl_chrome_source(
                     candidate["rating"] = "sensitive"
             # 增量预过滤：早于截止日/边界同身份的旧作品在下载前就丢弃，避免更新时重复下载
             # 与触发平台限流；与 _filter_incremental_new 的规则保持一致。
-            if since:
+            # Pixiv 全量 ID 模式：known_ids 过滤已收录作品，旧缺失作品（早于 since）必须保留，
+            # 因此跳过日期预过滤；X 等其它来源仍沿用日期预过滤。
+            if since and not (platform == "pixiv" and known_ids):
                 created = _work_date_utc(candidate)
                 ident = _work_identity(candidate)
                 prev_ids = previous_identities or set()
@@ -4444,10 +4463,11 @@ def _filter_incremental_new(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """从本次抓取结果中只保留增量新作，返回 (新作品, 旧作品中需保留的部分)。
 
-    * 作品带日期：保留 created_at > cutoff；等于 cutoff 时仅当身份键是旧作品中没有的
-      （避免把边界旧作反复当新增上传）；早于 cutoff 的丢弃；
-    * 作品无日期：仅当身份键不在旧作品里时保留；
-    * 与旧作品同身份键的新作覆盖旧作（旧 Eagle 字段由调用方按需回填）。
+    * 身份键不在旧作品里：一律保留（canonical 作品集内缺失的旧作也要补回，如 Pixiv 第 2 页
+      及更早作品；同时自然覆盖所有日期晚于 cutoff 的新作）；
+    * 身份键已在旧作品里：仅当带日期且 created_at > cutoff 时用新作覆盖旧作，否则保留旧作；
+    * 早于 cutoff 且身份未知的作品保留（用于补齐旧作）；其是否存在由上游来源决定
+      （Pixiv 用 known_ids 精确筛出未收录作品；其他来源沿用日期预过滤）。
     """
     prev = [w for w in previous if isinstance(w, dict)]
     prev_by_identity = {_work_identity(w): w for w in prev}
@@ -4460,13 +4480,10 @@ def _filter_incremental_new(
         if not ident or ident in seen:
             continue
         created = _work_date_utc(work)
-        if created:
-            if created < cutoff:
+        if ident in prev_by_identity:
+            # 旧作已存在：只有严格晚于截止日期的新版本才覆盖；边界/更早的旧作保留旧对象与 Eagle 引用。
+            if not created or created <= cutoff:
                 continue
-            if created == cutoff and ident in prev_by_identity:
-                continue
-        elif ident in prev_by_identity:
-            continue
         seen.add(ident)
         kept.append(work)
     merged_old = [w for w in prev if _work_identity(w) not in seen]
@@ -4590,6 +4607,7 @@ def crawl_artist(
     platforms_to_crawl = [selected] if selected else list(PLATFORMS)
     # 增量窗口：每个来源取旧作品的最新日期；只有已有旧作品且能得到日期才启用增量。
     incremental_cutoffs: dict[str, str] = {}
+    incremental_pixiv_known_ids: set[str] = set()
     if incremental_enabled and max_works is None:
         for platform in platforms_to_crawl:
             prev_for_platform = previous_all_by_source.get(platform) or []
@@ -4597,6 +4615,8 @@ def crawl_artist(
                 cutoff = _incremental_cutoff(prev_for_platform)
                 if cutoff:
                     incremental_cutoffs[platform] = cutoff
+                    if platform == "pixiv":
+                        incremental_pixiv_known_ids = _pixiv_base_ids(prev_for_platform)
     incremental_active = bool(incremental_cutoffs)
     for platform in platforms_to_crawl:
         if cancel_event is not None and cancel_event.is_set():
@@ -4620,6 +4640,7 @@ def crawl_artist(
                     previous_identities={
                         _work_identity(w) for w in (previous_all_by_source.get(platform) or []) if isinstance(w, dict)
                     } if platform in incremental_cutoffs else None,
+                    known_ids=incremental_pixiv_known_ids if platform == "pixiv" else None,
                 )
             elif platform == "twitter" and source_functions[platform] is _crawl_twitter_source:
                 works, errors, note, partial = source_functions[platform](

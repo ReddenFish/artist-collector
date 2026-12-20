@@ -6,6 +6,8 @@
 
 > **2026-12-20 01:30 实测补充**：v1.2.0 采集桥已在真实 Chrome（已登录 X / Pixiv）上跑通——X 关注预览 6 图、`@DMFSXQ` 完整 13 件、`@boridongja` 19 件；Pixiv 增量 154 件 / 0 下载（约 7 秒）。本轮针对真实页面补强了 X `/media` 网格选择器、Pixiv `since` 日期预过滤与增量跳过、请求硬超时（单次 50s / 总 250s）、`sign` 等新字段；并加入 `tools/test_browser_collect_fixture.py`（**18/18，276 断言**）。X 仅取网格里的**静态图片**，视频/GIF 跳过，多图推文目前只取首图；其他平台仍由本地软件用 Chrome 同步的 Cookie 直连（小红书不自动抓作品，Gelbooru 仍未接入）。采集失败会返回明确中文原因，不会静默改走匿名接口。
 
+> **2026-12-20 16:10 更新（Pixiv 全量分页）**：Pixiv 作品页是客户端分页，原先只滚动 DOM 只能取到第一页（48 件）。现在 `browser_collect.js` 先在已登录的 Pixiv 页面上下文请求 `/ajax/user/<uid>/profile/all` 取得全部基础作品 ID，再逐条读 `/ajax/illust/<id>` 与 `/pages`；接口失败时才回退 DOM 滚动。采集上限提高到 500；支持 `known_ids` 预过滤与 `since` 日期过滤（增量更新更快）。真实实测 Novelance 由 86 件补全为 107 件（67 个基础作品，含 2015–2016 旧作）；`tools/test_browser_collect_fixture.py` 更新为 **21/21（297 断言）**，`dist/` 的 1.2.0 zip 已按最新脚本重新打包。**已加载过扩展的用户请在 `chrome://extensions` 点一次重新加载**，否则仍运行旧脚本（只会抓第一页）。
+
 ## 1. 安装（Chrome / Edge 开发者模式）
 
 1. 先启动本机的「画师收集器」软件（默认地址 `http://127.0.0.1:8788`，其 `/#/following` 是关注列表页）。使用 v1.2.0 采集桥时，软件必须也已更新到带 `/api/chrome-bridge/*` 路由的版本；旧版软件不会响应桥心跳，弹窗会显示“未连接”。

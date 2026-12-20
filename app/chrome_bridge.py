@@ -456,6 +456,30 @@ def _normalize_limit(limit: Any) -> int:
     return min(value, 500)
 
 
+def _normalize_known_ids(value: Any) -> list[str]:
+    """旧作品基础 ID 列表（Pixiv illust id）；只接受纯数字，去重并限长。"""
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)):
+        value = [value]
+    try:
+        items = list(value)
+    except TypeError:
+        raise ChromeBridgeError("known_ids 必须是字符串列表。")
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        text = str(item or "").strip()
+        if not text or not text.isdigit() or len(text) > 24:
+            continue
+        if text not in seen:
+            seen.add(text)
+            out.append(text)
+        if len(out) >= 5000:
+            break
+    return out
+
+
 def _wait_policy(platform: str) -> None:
     if _crawl_policy is None:
         return
@@ -475,6 +499,7 @@ def collect(
     include_r18: bool = True,
     cancel_event: Optional[Any] = None,
     since: str = "",
+    known_ids: Any = None,
 ) -> dict[str, Any]:
     """入队一个 Chrome 采集任务并同步等待结果；多个业务线程会各自等待自己的结果。"""
     global _inflight
@@ -486,6 +511,7 @@ def collect(
         raise ChromeBridgeError("Chrome 采集 mode 只能是 preview 或 crawl。")
     limit_value = _normalize_limit(limit)
     target_value = _normalize_target(plat, target)
+    known_values = _normalize_known_ids(known_ids) if plat == "pixiv" else []
     if not is_connected():
         raise ChromeBridgeUnavailable(
             "Chrome 登录态采集通道未连接，请确认 Chrome 已打开并已重载扩展、已登录对应站点。"
@@ -511,6 +537,8 @@ def collect(
         "since": str(since or "").strip()[:32],
         "created_at": _iso_now(),
     }
+    if known_values:
+        job["known_ids"] = known_values
     waiter = _Waiter()
     with _lock:
         _waiters[jid] = waiter

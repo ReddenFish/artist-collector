@@ -667,7 +667,7 @@
     if (!handle) handle = cleanXHandle(target.profile_url || '');
     if (!/^[A-Za-z0-9_]{1,30}$/.test(handle)) throw new Error('X 采集目标缺少有效的 handle（应为 x.com 用户名）。');
     var mode = (job && job.mode === 'crawl') ? 'crawl' : 'preview';
-    var limit = resolveLimit(job && job.limit, mode, 120);
+    var limit = resolveLimit(job && job.limit, mode, 500);
     var t = resolveTiming(opts);
     var doc = t.doc;
     if (!doc) throw new Error('页面尚未就绪，无法采集 X 内容。');
@@ -889,6 +889,80 @@
     return out;
   }
 
+  // Pixiv 作品列表在第 2 页及之后是前端分页，DOM 滚动拿不到；登录态下用同源
+  // `/ajax/user/<uid>/profile/all` 可一次性拿到该用户全部插画/漫画 ID（含旧作）。
+  function comparePixivIdDesc(a, b) {
+    if (a.length !== b.length) return b.length - a.length;
+    return a < b ? 1 : (a > b ? -1 : 0);
+  }
+
+  function buildPixivAllIds(body) {
+    var ids = [], seen = {};
+    body = body || {};
+    function add(bucket) {
+      if (!bucket || typeof bucket !== 'object') return;
+      for (var k in bucket) {
+        if (Object.prototype.hasOwnProperty.call(bucket, k) && /^\d+$/.test(String(k)) && !seen[k]) {
+          seen[k] = true;
+          ids.push(String(k));
+        }
+      }
+    }
+    add(body.illusts);
+    add(body.manga);
+    ids.sort(comparePixivIdDesc);
+    return ids;
+  }
+
+  function pixivHasPagination(doc) {
+    if (!doc || !doc.querySelector) return false;
+    try {
+      if (doc.querySelector('a[href*="?p=2"], a[href*="&p=2"], a[href*="?p=2&"], [data-testid="pagination"] a, nav[aria-label*="page" i] a')) return true;
+      var links = doc.querySelectorAll('a[href]');
+      for (var i = 0; i < links.length; i++) {
+        var href = String(links[i].getAttribute('href') || '');
+        if (/[?&]p=2(?:&|$)/.test(href) && /\/users\/\d+\/artworks/.test(href)) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function fetchPixivAllIds(t, uid) {
+    var url = '/ajax/user/' + encodeURIComponent(uid) + '/profile/all?lang=zh';
+    var resp;
+    try {
+      resp = await pageFetch(t, url, {
+        credentials: 'include',
+        headers: { Accept: 'application/json, text/plain, */*' },
+        cache: 'no-store'
+      });
+    } catch (e) {
+      return { ids: [], error: '网络错误' };
+    }
+    var status = (resp && typeof resp.status === 'number') ? resp.status : 0;
+    if (status === 401 || status === 403 || status === 429) return { ids: [], error: 'HTTP ' + status };
+    if (resp && resp.ok === false) return { ids: [], error: 'HTTP ' + (status || '?') };
+    if (status >= 400) return { ids: [], error: 'HTTP ' + status };
+    var text = '';
+    try {
+      if (resp && typeof resp.text === 'function') text = await resp.text();
+      else if (resp && typeof resp.json === 'function') text = JSON.stringify(await resp.json());
+    } catch (e2) {
+      return { ids: [], error: '读取响应失败' };
+    }
+    if (text && /^\s*</.test(text)) {
+      if (/captcha|recaptcha|hcaptcha|人机验证|验证码|Cloudflare|Just a moment/i.test(text)) return { ids: [], error: '触发验证码/风控' };
+      return { ids: [], error: '返回内容不是 JSON' };
+    }
+    var json = null;
+    try { json = JSON.parse(text); } catch (e3) { return { ids: [], error: '响应解析失败' }; }
+    if (!json || typeof json !== 'object' || json.error === true || json.error === 'true' || json.error === 1) {
+      return { ids: [], error: cleanText((json && json.message) || '接口返回错误') };
+    }
+    if (!isObj(json.body)) return { ids: [], error: '接口未返回作品列表' };
+    return { ids: buildPixivAllIds(json.body), error: '' };
+  }
+
   function stripPixivTitle(raw) {
     var t = cleanText(raw || '');
     t = t.replace(/\s*[-–—|｜]\s*Pixiv.*$/i, '');
@@ -1054,6 +1128,14 @@
       var sm = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/.exec(String(job.since).trim());
       if (sm) sinceMs = Date.UTC(+sm[1], +sm[2] - 1, +sm[3], +sm[4], +sm[5], +sm[6]);
     }
+    // 增量：后端传入旧作品的基础作品 ID（Pixiv 账号内唯一），全量列表里跳过它们。
+    var knownIds = {}, knownCount = 0;
+    if (mode === 'crawl' && job && Array.isArray(job.known_ids)) {
+      for (var ki = 0; ki < job.known_ids.length; ki++) {
+        var kv = String(job.known_ids[ki] || '').trim();
+        if (/^\d+$/.test(kv) && !knownIds[kv]) { knownIds[kv] = true; knownCount++; }
+      }
+    }
 
     // 1) 等作品链接或头像出现；登录墙/验证码提前失败
     var attempts = Math.max(1, Math.ceil(t.waitTimeoutMs / POLL_STEP_MS));
@@ -1069,45 +1151,88 @@
       throw new Error(loginErr);
     }
 
-    // 2) 滚动主作品区直到拿到 limit 个 illust id（preview 6 / crawl ≤120），或稳定/上限
-    var ids = extractPixivIds(doc);
-    var rounds = 0, stale = 0, scrollTruncated = false, scrollReason = '';
-    while (ids.length < limit) {
-      if (rounds >= t.maxRounds) {
-        scrollTruncated = true;
-        scrollReason = '达到最大滚动次数';
-        break;
-      }
-      if (t.now() - startedAt > budgetMs) {
-        scrollTruncated = true;
-        scrollReason = '达到采集时间上限';
-        break;
-      }
-      rounds++;
-      var beforeHeight = pageScrollHeight(doc, t.win);
-      scrollPageStep(doc, t.win, false);
-      await t.sleep(t.scrollMs);
-      var nextIds = extractPixivIds(doc);
-      var addedIds = 0;
-      for (var n = 0; n < nextIds.length; n++) {
-        if (ids.indexOf(nextIds[n]) === -1) { ids.push(nextIds[n]); addedIds++; }
-      }
-      if (addedIds > 0) { stale = 0; continue; }
-      stale++;
-      if (stale >= t.staleRounds) {
-        var bottom = isAtBottom(doc, t.win, false);
-        var grew = pageScrollHeight(doc, t.win) > beforeHeight + 8;
-        if (!bottom || grew) {
-          scrollTruncated = true;
-          scrollReason = '页面停止加载';
+    // 2) 作品 ID：全量抓取优先同源 profile/all（含第 2 页及更早全部作品）；
+    //    接口不可用时回退 DOM 滚动（只覆盖当前已加载页，会标记 partial）。
+    var profile = extractPixivProfile(doc, uid);
+    var ids = [];
+    var usedAllApi = false;
+    var apiAllCount = 0;
+    var apiNote = '';
+    if (mode === 'crawl') {
+      var allInfo = await fetchPixivAllIds(t, uid);
+      if (allInfo.ids && allInfo.ids.length) {
+        usedAllApi = true;
+        apiAllCount = allInfo.ids.length;
+        var allIds = allInfo.ids;
+        if (knownCount) {
+          for (var ai = 0; ai < allIds.length; ai++) {
+            if (!knownIds[allIds[ai]]) ids.push(allIds[ai]);
+          }
+          apiNote = 'Pixiv 全量作品 ' + apiAllCount + ' 件，其中未收录 ' + ids.length + ' 件';
+        } else {
+          ids = allIds.slice();
+          apiNote = 'Pixiv 全量作品 ' + apiAllCount + ' 件';
         }
-        break;
+        if (ids.length > limit) ids = ids.slice(0, limit);
+        if (ids.length > 0) await t.sleep(RATE_SLEEP_MS);
+      } else {
+        apiNote = 'Pixiv 全量列表接口不可用（' + (allInfo.error || '无数据') + '），回退页面滚动';
       }
     }
-    if (ids.length > limit) ids = ids.slice(0, limit);
+    var rounds = 0, stale = 0, scrollTruncated = false, scrollReason = '';
+    if (!usedAllApi) {
+      var pagerDetected = mode === 'crawl' && pixivHasPagination(doc);
+      ids = extractPixivIds(doc);
+      while (ids.length < limit) {
+        if (rounds >= t.maxRounds) {
+          scrollTruncated = true;
+          scrollReason = '达到最大滚动次数';
+          break;
+        }
+        if (t.now() - startedAt > budgetMs) {
+          scrollTruncated = true;
+          scrollReason = '达到采集时间上限';
+          break;
+        }
+        rounds++;
+        var beforeHeight = pageScrollHeight(doc, t.win);
+        scrollPageStep(doc, t.win, false);
+        await t.sleep(t.scrollMs);
+        var nextIds = extractPixivIds(doc);
+        var addedIds = 0;
+        for (var n = 0; n < nextIds.length; n++) {
+          if (ids.indexOf(nextIds[n]) === -1) { ids.push(nextIds[n]); addedIds++; }
+        }
+        if (addedIds > 0) { stale = 0; continue; }
+        stale++;
+        if (stale >= t.staleRounds) {
+          var bottom = isAtBottom(doc, t.win, false);
+          var grew = pageScrollHeight(doc, t.win) > beforeHeight + 8;
+          if (!bottom || grew) {
+            scrollTruncated = true;
+            scrollReason = '页面停止加载';
+          }
+          break;
+        }
+      }
+      if (ids.length > limit) ids = ids.slice(0, limit);
+      if (knownCount) {
+        var filteredIds = [];
+        for (var fi = 0; fi < ids.length; fi++) {
+          if (!knownIds[ids[fi]]) filteredIds.push(ids[fi]);
+        }
+        ids = filteredIds;
+      }
+      if (mode === 'crawl' && pagerDetected && !scrollTruncated) {
+        scrollTruncated = true;
+        scrollReason = '页面有多页作品但全量列表接口不可用，滚动仅拿到当前页';
+      }
+    } else if (apiAllCount > limit) {
+      scrollTruncated = true;
+      scrollReason = '达到本次作品数上限 ' + limit;
+    }
 
     // 3) 串行获取详情（每次请求间 sleep 380ms，绝不再并发）
-    var profile = extractPixivProfile(doc, uid);
     var works = [];
     var errors = [];
     var requestCount = 0;
@@ -1180,7 +1305,7 @@
         partial = true;
         continue;
       }
-      if (isFinite(sinceMs)) {
+      if (isFinite(sinceMs) && !(usedAllApi && knownCount > 0)) {
         var createdRaw = String(body.createDate || body.create_date || '');
         var createdMs = createdRaw ? Date.parse(createdRaw) : NaN;
         if (isFinite(createdMs) && createdMs < sinceMs) {
@@ -1221,8 +1346,12 @@
       if (budgetBreak) break;
     }
 
+    if (works.length === 0 && usedAllApi && knownCount > 0 && errors.length === 0) {
+      // 全量列表已核对且没有未收录作品：属于「增量无新作」，不是抓取失败。
+      incrementalStop = true;
+    }
     if (works.length === 0) {
-      if (errors.length > 0) throw new Error(errors.join('；'));
+      if (errors.length > 0 && !incrementalStop) throw new Error(errors.join('；'));
       if (budgetHit) throw new Error('Pixiv 采集超时（' + Math.round(budgetMs / 1000) + ' 秒内未能采集到作品），请稍后重试。');
       if (incrementalStop) {
         return {
@@ -1234,9 +1363,11 @@
             stats: { followers: 0, following: 0, likes_collects: 0, posted: 0 }
           },
           works: [],
-          partial: false,
+          partial: partial,
           errors: [],
-          note: '增量更新：未发现晚于 ' + String(job.since) + ' 的新作品'
+          note: usedAllApi
+            ? '增量更新：未发现未收录的新作品（已核对全部 ' + apiAllCount + ' 件）'
+            : ('增量更新：未发现晚于 ' + String(job.since) + ' 的新作品')
         };
       }
       return {
@@ -1255,6 +1386,7 @@
     }
 
     var note = '来自 Chrome 登录态页面采集（低频）';
+    if (apiNote) note += '；' + apiNote;
     if (incrementalStop) note += '；增量更新：已到上次更新日期，停止继续读取旧作';
     if (partial) {
       if (budgetHit || rateStop) note += '；因限速仅采集前 ' + works.length + ' 件';

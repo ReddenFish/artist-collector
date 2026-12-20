@@ -166,17 +166,23 @@ def call_collect(page, job, extra_js="null"):
 
 
 def install_fetch_mock(page, mock):
-    """在页面内替换 window.fetch：按 /ajax/illust/<id> 与 /pages 返回 mock 响应并记录请求 URL。"""
+    """在页面内替换 window.fetch：按 /ajax/user/<uid>/profile/all、/ajax/illust/<id> 与 /pages 返回 mock。
+
+    mock.profileAll 可选：{status, body:{illusts:{id:-1}, manga:{}}}；未提供时返回 404，
+    用于覆盖「全量列表接口不可用 → 回退 DOM 滚动」分支。
+    """
     page.evaluate(
         """(mock) => {
             window.__fetchCalls = [];
             window.fetch = async function (url) {
               const u = String(url);
               window.__fetchCalls.push(u);
+              const mAll = u.match(/\\/ajax\\/user\\/(\\d+)\\/profile\\/all\\?lang=zh/);
               const mPages = u.match(/\\/ajax\\/illust\\/(\\d+)\\/pages\\?lang=zh/);
               const mDetail = u.match(/\\/ajax\\/illust\\/(\\d+)\\?lang=zh/);
               let spec = null;
-              if (mPages) spec = (mock.pages || {})[mPages[1]];
+              if (mAll) spec = mock.profileAll;
+              else if (mPages) spec = (mock.pages || {})[mPages[1]];
               else if (mDetail) spec = (mock.details || {})[mDetail[1]];
               const headers = { 'Content-Type': 'application/json' };
               if (!spec) {
@@ -241,7 +247,7 @@ def job_x(limit=6, mode="preview"):
     }
 
 
-def job_p(limit=6, mode="preview", uid="12345", since=None):
+def job_p(limit=6, mode="preview", uid="12345", since=None, known_ids=None):
     job = {
         "id": "job-p",
         "platform": "pixiv",
@@ -251,6 +257,8 @@ def job_p(limit=6, mode="preview", uid="12345", since=None):
     }
     if since is not None:
         job["since"] = since
+    if known_ids is not None:
+        job["known_ids"] = list(known_ids)
     return job
 
 
@@ -289,6 +297,17 @@ def pixiv_pages(iid, count):
         }
         for i in range(count)
     ]
+
+
+def pixiv_all_spec(ids, manga=()):
+    """profile/all mock：body.illusts / body.manga 都是 {id: -1} 映射。"""
+    return {
+        "status": 200,
+        "body": {
+            "illusts": {str(i): -1 for i in ids},
+            "manga": {str(i): -1 for i in manga},
+        },
+    }
 
 
 def pixiv_fixture_body(ids, extra_html=""):
@@ -538,6 +557,73 @@ def test_pixiv_basic(page, c):
     page.close()
 
 
+@test("Pixiv 全量 profile/all：DOM 只有第 1 页也能抓到全部作品（含漫画/更早旧作）")
+def test_pixiv_all_ids_full(page, c):
+    # DOM 只放第一页 2 件；全量接口给出 7 件（含漫画 3100 与更早的 3001..3006）。
+    page.set_content(pixiv_fixture_body(["3006", "3005"]))
+    all_ids = ["3006", "3005", "3004", "3003", "3002", "3001"]
+    mock = {
+        "profileAll": pixiv_all_spec(all_ids, manga=["3100"]),
+        "details": {str(i): {"status": 200, "body": pixiv_detail(i, title=f"All {i}")} for i in all_ids + ["3100"]},
+        "pages": {},
+    }
+    install_fetch_mock(page, mock)
+    res = send_job(page, job_p(limit=500, mode="crawl"))
+    c.ok(res["resp"] and res["resp"]["ok"] is True, f"应采集成功：{res}")
+    d = res["resp"]["data"]
+    c.eq([w["key"] for w in d["works"]], ["pixiv_3100"] + [f"pixiv_{i}" for i in all_ids], "全量 ID 降序：漫画 3100 + 插画 3006..3001（不再受 DOM 第一页 2 件限制）")
+    c.eq(d["partial"], False); c.eq(d["errors"], [])
+    c.ok("Pixiv 全量作品 7 件" in d["note"], f"note 应报告全量数量：{d['note']}")
+    calls = page.evaluate("window.__fetchCalls")
+    c.eq(calls[0], "/ajax/user/12345/profile/all?lang=zh", "crawl 模式先取全量作品 ID")
+    c.eq(calls[1:], [f"/ajax/illust/{i}?lang=zh" for i in ["3100"] + all_ids], "按全量降序逐件请求详情")
+    sleeps = page.evaluate("window.__sleepCalls")
+    c.eq([s for s in sleeps if s == 940], [], "全量接口成功时不需要滚动 DOM")
+    page.close()
+
+
+@test("Pixiv 全量 + known_ids：跳过已收录基础 ID，保留早于 since 的缺失旧作，不再按日期提前停")
+def test_pixiv_all_known_ids(page, c):
+    # DOM 只有 3006/3005（已收录）；真正缺失的是 3004..3001，且它们都早于 since。
+    page.set_content(pixiv_fixture_body(["3006", "3005"]))
+    all_ids = ["3006", "3005", "3004", "3003", "3002", "3001"]
+    mock = {
+        "profileAll": pixiv_all_spec(all_ids),
+        "details": {
+            str(i): {"status": 200, "body": pixiv_detail(i, title=f"Missing {i}", createDate="2025-01-02T03:04:05+09:00")}
+            for i in ["3004", "3003", "3002", "3001"]
+        },
+        "pages": {},
+    }
+    install_fetch_mock(page, mock)
+    res = send_job(page, job_p(limit=500, mode="crawl", since="2026-02-01 00:00:00", known_ids=["3005", "3006"]))
+    c.ok(res["resp"] and res["resp"]["ok"] is True, f"应采集成功：{res}")
+    d = res["resp"]["data"]
+    c.eq([w["key"] for w in d["works"]], ["pixiv_3004", "pixiv_3003", "pixiv_3002", "pixiv_3001"], "只请求未收录 4 件；早于 since 的缺失旧作仍保留")
+    c.eq(d["partial"], False); c.eq(d["errors"], [])
+    c.ok("全量作品 6 件，其中未收录 4 件" in d["note"], f"note 应说明已知过滤：{d['note']}")
+    c.ok("增量更新" not in d["note"], "有 known_ids 时由后端合并，不提前触发 since 增量停止")
+    calls = page.evaluate("window.__fetchCalls")
+    c.eq(calls, ["/ajax/user/12345/profile/all?lang=zh"] + [f"/ajax/illust/{i}?lang=zh" for i in ["3004", "3003", "3002", "3001"]], "已收录的 3006/3005 不请求详情")
+    page.close()
+
+
+@test("Pixiv 全量 + known_ids 已全覆盖：0 新作视为增量无新作（partial=false，不报错）")
+def test_pixiv_all_known_all(page, c):
+    page.set_content(pixiv_fixture_body(["3006"]))
+    all_ids = ["3006", "3005", "3004", "3003", "3002", "3001"]
+    mock = {"profileAll": pixiv_all_spec(all_ids), "details": {}, "pages": {}}
+    install_fetch_mock(page, mock)
+    res = send_job(page, job_p(limit=500, mode="crawl", known_ids=all_ids))
+    c.ok(res["resp"] and res["resp"]["ok"] is True, f"应成功：{res}")
+    d = res["resp"]["data"]
+    c.eq(d["works"], [], "全部已收录 → 无新作品")
+    c.eq(d["errors"], []); c.eq(d["partial"], False)
+    c.eq(d["note"], "增量更新：未发现未收录的新作品（已核对全部 6 件）")
+    c.eq(page.evaluate("window.__fetchCalls"), ["/ajax/user/12345/profile/all?lang=zh"], "无新作不发任何详情请求")
+    page.close()
+
+
 @test("Pixiv 增量 since：只返回截止时间后的新作，读到旧作即停止；无新作返回空与说明")
 def test_pixiv_since(page, c):
     page.set_content(pixiv_fixture_body(["1003", "1002", "1001"]))
@@ -556,7 +642,10 @@ def test_pixiv_since(page, c):
     d = res["resp"]["data"]
     c.eq([w["key"] for w in d["works"]], ["pixiv_1003", "pixiv_1002"], "只保留 >= since 的作品（边界保留由 crawler 去重）")
     calls = page.evaluate("window.__fetchCalls")
-    c.eq(calls, ["/ajax/illust/1003?lang=zh", "/ajax/illust/1002?lang=zh", "/ajax/illust/1001?lang=zh"], "命中旧作即停止，不再请求后续")
+    c.eq(calls, [
+        "/ajax/user/12345/profile/all?lang=zh",
+        "/ajax/illust/1003?lang=zh", "/ajax/illust/1002?lang=zh", "/ajax/illust/1001?lang=zh",
+    ], "全量接口 404 后回退 DOM；命中旧作即停止，不再请求后续")
     c.eq(d["partial"], False, "正常增量停止不算 partial")
     c.ok("增量更新" in d["note"], f"note 应说明增量：{d['note']}")
 
@@ -601,9 +690,10 @@ def test_pixiv_scroll(page, c):
     d = res["resp"]["data"]
     c.eq([w["key"] for w in d["works"]], [f"pixiv_{i}" for i in range(2001, 2007)], "滚动后 6 件按出现顺序")
     c.eq([w["title"] for w in d["works"]], [f"Twice {i}" for i in range(2001, 2007)])
-    c.eq(d["partial"], False); c.eq(d["errors"], []); c.eq(d["note"], "来自 Chrome 登录态页面采集（低频）")
+    c.eq(d["partial"], False); c.eq(d["errors"], [])
+    c.eq(d["note"], "来自 Chrome 登录态页面采集（低频）；Pixiv 全量列表接口不可用（HTTP 404），回退页面滚动")
     calls = page.evaluate("window.__fetchCalls")
-    c.eq(calls, [f"/ajax/illust/{i}?lang=zh" for i in range(2001, 2007)])
+    c.eq(calls, ["/ajax/user/12345/profile/all?lang=zh"] + [f"/ajax/illust/{i}?lang=zh" for i in range(2001, 2007)])
     sleeps = page.evaluate("window.__sleepCalls")
     rate_sleeps = [s for s in sleeps if s != 940]
     c.eq(len([s for s in sleeps if s == 940]), 2, "滚动 2 轮，每轮 sleep 940")
