@@ -5642,7 +5642,15 @@ class ArtistArchiveServer(ThreadingHTTPServer):
 
     def __init__(self, server_address, handler_class, ctx):
         self.ctx = ctx
+        self._shutdown_requested = False
         super().__init__(server_address, handler_class)
+
+    def request_shutdown(self):
+        """由 /api/app/shutdown 触发：非阻塞关闭 serve_forever 循环。"""
+        if self._shutdown_requested:
+            return
+        self._shutdown_requested = True
+        threading.Thread(target=self.shutdown, name="artist-archive-shutdown", daemon=True).start()
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
@@ -5974,6 +5982,23 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
         ctx = self.server.ctx
         is_get = method in ("GET", "HEAD")
         allow = lambda value: {"Allow": value}  # noqa: E731
+
+        # 桌面端托盘「退出画师收集器」：要求本机桌面客户端专用请求头，避免网页表单误触发。
+        if api == ["app", "shutdown"]:
+            if method != "POST":
+                raise ApiError(405, "method_not_allowed", "该接口仅支持 POST。", headers=allow("POST"))
+            if (self.headers.get("X-Artist-Collector") or "").strip().lower() != "shutdown":
+                raise ApiError(403, "forbidden", "缺少桌面客户端退出确认头。")
+            try:
+                self._read_json_body()
+            except ApiError:
+                pass
+            self._send_json(200, {"ok": True, "pid": os.getpid(), "message": "服务正在退出。"})
+            try:
+                self.server.request_shutdown()
+            except Exception:
+                traceback.print_exc()
+            return
 
         # Chrome 登录态采集桥（task-57）：扩展后台通过本地 HTTP 拉任务/回传结果。
         # 只暴露在线状态与任务队列，绝不返回 Cookie 明文。

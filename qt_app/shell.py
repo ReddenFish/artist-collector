@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import time
 import traceback
 from pathlib import Path
@@ -9,8 +10,8 @@ from pathlib import Path
 from PyQt5.QtCore import QEvent, QObject, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, pyqtSignal, QRunnable
 from PyQt5.QtGui import QDesktopServices, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QPushButton, QShortcut,
-    QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QShortcut,
+    QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from .api import ApiClient, ApiError
@@ -85,7 +86,8 @@ class PlaceholderPage(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, api: ApiClient | None = None, data_dir: str | Path | None = None):
+    def __init__(self, api: ApiClient | None = None, data_dir: str | Path | None = None,
+                 enable_tray: bool | None = None):
         super().__init__()
         self.api = api or ApiClient()
         self.data_dir = Path(data_dir) if data_dir else (Path(__file__).resolve().parent.parent / "data")
@@ -126,13 +128,27 @@ class MainWindow(QMainWindow):
         self._crawler_done: dict | None = None
         self._crawler_done_expiry = 0.0
         self._cancel_crawler_pending = False
+        # 托盘（Round 33）：真实桌面默认启用；offscreen / 测试可显式禁用。
+        self._tray = None
+        self._tray_menu = None
+        self._tray_was_maximized = False
+        self._tray_notice_shown = False
+        self._explicit_quit = False
+        self._ui_torn_down = False
+        if enable_tray is None:
+            platform = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+            disabled = os.environ.get("ARTIST_DISABLE_TRAY", "").strip().lower() in ("1", "true", "yes")
+            enable_tray = (not disabled and platform not in ("offscreen", "minimal", "minimalegl")
+                           and QSystemTrayIcon.isSystemTrayAvailable())
+        self._tray_enabled = bool(enable_tray)
         # 全局滚轮守卫（Round 30 m18685）：鼠标经过下拉框时滚动页面，不误改选中项。
         install_wheel_guard(QApplication.instance())
 
         self.setWindowTitle("画师收集器")
         icon_path = Path(__file__).resolve().parent.parent / "app" / "assets" / "artist.ico"
-        if icon_path.is_file():
-            self.setWindowIcon(QIcon(str(icon_path)))
+        self._app_icon = QIcon(str(icon_path)) if icon_path.is_file() else QIcon()
+        if not self._app_icon.isNull():
+            self.setWindowIcon(self._app_icon)
         self.setMinimumSize(1020, 660)
         self.resize(1380, 880)
 
@@ -225,8 +241,129 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence(f"Ctrl+{idx}"), self, activated=lambda k=key: self.goto(k))
 
         self.goto("artists")
+        self._setup_tray()
         # 顶栏状态/角标（异步，不阻塞首屏）
         QTimer.singleShot(40, self.refresh_meta)
+
+    # -- system tray ----------------------------------------------------------
+    def _setup_tray(self) -> None:
+        """创建系统托盘图标：关闭主窗口仅隐藏，点击图标恢复，右键可退出并停后端。"""
+        if not self._tray_enabled:
+            return
+        try:
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                return
+            tray = QSystemTrayIcon(self._app_icon, self)
+            tray.setToolTip("画师收集器")
+            menu = QMenu(self)
+            show_act = menu.addAction("显示主窗口")
+            show_act.triggered.connect(self._restore_from_tray)
+            hide_act = menu.addAction("隐藏到托盘")
+            hide_act.triggered.connect(self._hide_to_tray)
+            menu.addSeparator()
+            quit_act = menu.addAction("退出画师收集器")
+            quit_act.triggered.connect(self._quit_from_tray)
+            tray.setContextMenu(menu)
+            tray.activated.connect(self._on_tray_activated)
+            tray.show()
+            self._tray = tray
+            self._tray_menu = menu
+            app = QApplication.instance()
+            if app is not None:
+                app.setQuitOnLastWindowClosed(False)
+                try:
+                    app.aboutToQuit.connect(self._on_about_to_quit)
+                except Exception:
+                    pass
+        except Exception:
+            traceback.print_exc()
+            self._tray = None
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._restore_from_tray()
+
+    def _hide_to_tray(self) -> bool:
+        if self._tray is None:
+            return False
+        self._tray_was_maximized = bool(self.isMaximized())
+        try:
+            QSettings("ArtistCollector", "QtApp").setValue("window/geometry", self.saveGeometry())
+        except Exception:
+            pass
+        self.hide()
+        if not self._tray_notice_shown:
+            self._tray_notice_shown = True
+            try:
+                self._tray.showMessage(
+                    "画师收集器", "已隐藏到托盘，点击托盘图标重新打开；右键托盘图标可退出。",
+                    QSystemTrayIcon.Information, 3500,
+                )
+            except Exception:
+                pass
+        return True
+
+    def _restore_from_tray(self) -> bool:
+        if self._tray is None:
+            return False
+        if getattr(self, "_tray_was_maximized", False):
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        try:
+            QTimer.singleShot(60, self.activateWindow)
+        except Exception:
+            pass
+        return True
+
+    def _on_about_to_quit(self) -> None:
+        try:
+            if self._tray is not None:
+                self._tray.hide()
+        except Exception:
+            pass
+
+    def _shutdown_backend(self) -> None:
+        """托盘退出时请求本机后端优雅退出，避免后台残留。"""
+        if getattr(self, "_backend_shutdown_sent", False):
+            return
+        self._backend_shutdown_sent = True
+        try:
+            self.api.shutdown_app(timeout=3.0)
+        except Exception:
+            pass
+        try:
+            self.api.close()
+        except Exception:
+            pass
+
+    def _quit_from_tray(self) -> None:
+        if self._explicit_quit:
+            return
+        self._explicit_quit = True
+        try:
+            self._teardown_ui()
+        except Exception:
+            traceback.print_exc()
+        self._shutdown_backend()
+        try:
+            if self._tray is not None:
+                self._tray.hide()
+        except Exception:
+            pass
+        self._tray = None
+        try:
+            self.close()
+        except Exception:
+            traceback.print_exc()
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                QTimer.singleShot(0, app.quit)
+            except Exception:
+                app.quit()
 
     # -- top bar -------------------------------------------------------------
     def _build_topbar(self) -> None:
@@ -746,7 +883,10 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def closeEvent(self, ev):
+    def _teardown_ui(self) -> None:
+        if self._ui_torn_down:
+            return
+        self._ui_torn_down = True
         self._shutdown_progress_sources()
         self._shutdown_overlays()
         self._shutdown_detail()
@@ -754,8 +894,25 @@ class MainWindow(QMainWindow):
             QSettings("ArtistCollector", "QtApp").setValue("window/geometry", self.saveGeometry())
         except Exception:
             pass
+
+    def closeEvent(self, ev):
+        # 有托盘时：点 X 只隐藏到托盘，不退出、不停后端；托盘右键「退出」才真正退出。
+        if self._tray is not None and not self._explicit_quit:
+            ev.ignore()
+            self._hide_to_tray()
+            return
+        self._teardown_ui()
+        if self._explicit_quit:
+            self._shutdown_backend()
+        else:
+            # 无托盘环境/测试：保留原有行为（后端由 desktop.py 决定是否复用）。
+            try:
+                self.api.close()
+            except Exception:
+                pass
         try:
-            self.api.close()
+            if self._tray is not None:
+                self._tray.hide()
         except Exception:
             pass
         super().closeEvent(ev)

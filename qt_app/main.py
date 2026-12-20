@@ -23,6 +23,57 @@ from qt_app.shell import MainWindow
 from qt_app.theme import apply_app_theme
 
 
+def _install_hang_watchdog(data_path: Path) -> None:
+    """主线程卡顿监测：事件循环超过 8 秒无心跳时把各线程栈写入 data/logs/qt_hang.log。
+
+    只在真正运行桌面窗口（run_window）时启用，不影响测试/冒烟；可用 ARTIST_DISABLE_WATCHDOG=1 关闭。
+    """
+    if os.environ.get("ARTIST_DISABLE_WATCHDOG", "").strip().lower() in ("1", "true", "yes"):
+        return
+    try:
+        import faulthandler
+        import threading
+        import time
+        from PyQt5.QtCore import QTimer
+
+        app = QApplication.instance()
+        if app is None:
+            return
+        log_path = Path(data_path) / "logs" / "qt_hang.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        state = {"beat": time.monotonic(), "last_dump": 0.0}
+        timer = QTimer()
+        timer.setInterval(1000)
+
+        def _beat() -> None:
+            state["beat"] = time.monotonic()
+
+        timer.timeout.connect(_beat)
+        timer.start()
+        app._qt_hang_timer = timer  # 保持引用，防止被回收
+
+        def _watch() -> None:
+            while True:
+                time.sleep(2.0)
+                now = time.monotonic()
+                stalled = now - state["beat"]
+                if stalled > 8.0 and now - state["last_dump"] > 30.0:
+                    state["last_dump"] = now
+                    try:
+                        with open(log_path, "a", encoding="utf-8") as fh:
+                            fh.write("\n[%s] 主线程超过 %.1f 秒无响应，线程栈转储：\n"
+                                     % (time.strftime("%Y-%m-%d %H:%M:%S"), stalled))
+                            fh.flush()
+                            faulthandler.dump_traceback(file=fh, all_threads=True)
+                            fh.flush()
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_watch, name="qt-hang-watchdog", daemon=True).start()
+    except Exception:
+        pass
+
+
 def create_app(argv=None) -> QApplication:
     app = QApplication.instance()
     if app is None:
@@ -47,6 +98,7 @@ def run_window(api_url: str | None = None, data_dir: str | None = None, show: bo
     data_path = Path(data_dir) if data_dir else (Path(os.environ["ARTIST_DATA_DIR"]) if os.environ.get("ARTIST_DATA_DIR") else root / "data")
     win = MainWindow(api=api, data_dir=data_path)
     win.show()
+    _install_hang_watchdog(data_path)
     return app.exec_()
 
 

@@ -1,5 +1,6 @@
 # 画师收集器 · 本地画师档案库（Qt 原生桌面版）
 
+> **2026-12-20 21:19 更新（最新）**：**托盘驻留 + 右键退出 + 卡顿看门狗**。关闭主窗口不再退出，而是隐藏到系统托盘（首次提示一次）；单击/双击托盘图标或右键「显示主窗口」恢复；右键「退出画师收集器」会先关闭窗口再调用本机 `POST /api/app/shutdown` 停掉后端（需确认头 `X-Artist-Collector: shutdown`，普通本机请求返回 403）。`tools/test_qt_tray.py` **13/0**、关闭/恢复/退出探针通过（不会关闭真实后端）。另为“点击前台图片卡死”加**主线程卡顿看门狗**：主线程超过 10 秒无响应会把线程栈写入 `data/logs/qt_hang.log`（`ARTIST_DISABLE_WATCHDOG=1` 可关闭；`ARTIST_DISABLE_TRAY=1` 可退回关窗即退出）。当前版本在 Windows 与 offscreen 探针中点击「Arknights / 雨と露」均正常打开查看器，**尚未复现卡死**；若再遇到请把 `data/logs/qt_hang.log` 发给开发者（或告诉我已出现），即可定位阻塞栈。详见 **§14.12**。当前运行态：Qt PID **49136**（21:16:33 起）、后端 PID **32628**（21:16:35 起，artists 711），实际 PID 随重开变化。  
 > **2026-12-20 19:05 更新（最新）**：**空闲节能与采集桥开关**——扩展 `bridge.js` 原先固定每 8 秒心跳、每 1.2 秒查询一次任务；现在空闲时心跳降到 **25 秒**、Cookie 每 **3 分钟**刷新一次，任务轮询从 **1.5 秒逐步退避到 8 秒**，有任务时立即切回 700ms；扩展弹窗新增「**Chrome 登录态采集桥**」开关，关闭后停止后台心跳/轮询/Cookie 同步并显示「已暂停」，重新打开立即恢复。新增 `tools/test_bridge_idle.py`（真实 Chromium 扩展 + 本地 stub）**13/0**：空闲 13 秒 1 次轮询、关闭后 6 秒 0 请求、重开后立即恢复。**新代码已打包进 `dist/artist-collector-extension-1.2.0.zip`；当前已打开的 Chrome 需在 `chrome://extensions` 对「画师收集器 · 关注采集」点一次刷新图标才会生效**（旧进程仍按 8 秒心跳，未自动重载）；说明见 §13.1/§13.6 与 §14.10。  
 > **2026-12-20 18:13 更新（最新）**：**作品画廊相册堆叠补到 Eagle 画廊**——此前只有“爬虫作品”视图按作品相册折叠，详情默认展示的 Eagle 画廊是平铺的。新增 `annotate_eagle_gallery`：复用爬虫作品的相册字段、合并“Eagle 条目已被清理但本地缓存仍在”的页面、把 Eagle 原生多图项目按作品 URL 归组，并按实际存在的页面数校正徽标（如 Novelance `57608263` 由 10 校正为 9）。真实数据 Novelance：Eagle 画廊 151 项（含 23 张本地缓存页），折叠为 82 张可见卡片、21 个多图相册；Eagle 新媒体 151/151、本地缓存 31/31 均可读；`test_eagle_album_gallery.py` 4/4、`test_album_fields.py` 18/18、`test_qt_eagle_gallery.py` 189/0、`test_qt_detail_ui_fixes.py` 556/0。另修复窄窗（<720px）详情头部两列横向溢出：改为纵向堆叠。后端 PID **1732**、Qt 窗口 pythonw PID **23856**（用户 18:13:59 重新打开，已加载新代码）。详见文末 **§14.9**。  
 > **2026-12-20 17:55 更新（最新）**：**Eagle 画廊“找不到文件”已处理**——新增本地缓存兜底（Eagle 媒体缺失时自动按画师缓存补回）与详情中栏「重新下载缺失图」按钮 / `POST /api/artists/<id>/redownload-missing`（Pixiv 可按页面重新下载原图，其它平台先走本地缓存）。实测真实数据：Novelance 128/128、BORI DONGJA 19/19 媒体均恢复为 HTTP 200；`test_qt_detail_ui_fixes.py` 556/0。当前运行态：后端 PID **12728**、Qt 窗口 PID **41092**（17:52 重启加载按钮）。详见 **§14.8**。  
@@ -814,6 +815,21 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
   - `tools/test_bridge_idle.py`（真实 Chromium 加载真实扩展 + 隔离本地 stub，不碰真实 8788）：**13 PASS / 0 FAIL**——开关默认开、已连接、提示含「空闲每 8 秒」；空闲 13s 轮询 1 次、心跳 0 次；关闭后 6s 内 0 个 bridge 请求；重开后恢复连接且轮询恢复；无 JS 异常。
   - 语法：`chrome --headless --dump-dom` 所用 Chromium 的 JS parser 校验 `bridge.js`/`popup_bridge.js` 通过；扩展 1.2.0 重载后桥保持 connected。
 - **使用**：扩展弹窗顶部开关可随时暂停采集桥；空闲时每 8 秒最多一次轻量轮询、每 25 秒一次心跳，不再有固定 2 秒轮询。
+
+### 14.12 2026-12-20 21:19 托盘驻留、右键退出与卡顿看门狗
+
+- **用户要求**（20:36）：点击前台图片会卡死；增加系统托盘图标，关闭主窗口后可从托盘重新打开，托盘右键可退出。
+- **卡死排查结论**：Windows 与 offscreen 下分别用 `QTest.mouseClick` 点击详情 Eagle 画廊的「Arknights — Novelance」（索引 21）与「雨と露 — Novelance」（索引 22），`show_artist` 4–5 秒、点击 0.1 秒返回、查看器正常打开并截图，主线程无阻塞（截图 `app/screenshots/qt/round32/lead_shell_viewer_probe.png`、`lead_viewer_probe.png`）；ImageStore/ImageViewer 的解码与网络均在后台线程，未找到 UI 线程同步阻塞点。**本轮未能复现真实卡死**，因此未做无依据的改写；改为加入**主线程卡顿看门狗**：`qt_app/main.py:_install_hang_watchdog(data_path)`，QTimer 1s 心跳 + 后台线程每 2s 检查，主线程 >8s 未心跳且距上次转储 >30s 时把全线程栈写入 `data/logs/qt_hang.log`（faulthandler，`all_threads=True`）；`ARTIST_DISABLE_WATCHDOG=1` 关闭。若再次卡死，该文件即记录卡死瞬间的 Python/Qt 栈，可直接定位。
+- **托盘实现**（`qt_app/shell.py` + `qt_app/main.py`）：
+  - 自动启用：`QSystemTrayIcon.isSystemTrayAvailable()` 且非 offscreen/minimal，`ARTIST_DISABLE_TRAY=1` 时禁用退回旧行为。图标使用 `app/assets/artist.ico`，提示「画师收集器 · 点击恢复窗口」。
+  - 关闭主窗口（`closeEvent`）且非显式退出 → `ignore()` + 隐藏到托盘（首次气泡「已最小化到托盘，点击图标可重新打开」；该设置仅提示一次）；`QApplication.setQuitOnLastWindowClosed(False)`。窗口关闭后后台、爬虫、补入库、采集桥继续运行。
+  - 托盘激活（单击/双击）或菜单「显示主窗口」→ 恢复最小化/普通状态、`raise_()`、`activateWindow()`；「隐藏到托盘」；「退出画师收集器」→ 显式退出标志 → 关闭所有 overlay/查看器 → 隐藏托盘 → 调用 `ApiClient.shutdown_app()`（`POST /api/app/shutdown`，带 `X-Artist-Collector: shutdown`）停后端 → `QApplication.quit()`。退出只触发一次。
+  - 后端：`ArtistArchiveServer` 新增 `request_shutdown()`（`server.shutdown()`），`/api/app/shutdown` 必须带确认头否则 403；本机其它 POST 不会误退出。
+- **验证**：
+  - `tools/test_qt_tray.py`（`QT_QPA_PLATFORM=windows`，真实 `MainWindow` + SpyApi，不触碰真实后端）：**13 PASS / 0 FAIL**——托盘可用/可见、菜单三项、关闭隐藏且不请求退出、重复关闭/隐藏、恢复可见、退出调用 `shutdown_app` 一次、tray 隐藏、窗口关闭。
+  - 探针 `data/logs/_lead_tray_probe.py`（SpyApi）与隔离服务端 18788 验证：无确认头 403，带头 200 且 1.5 秒内服务停止；真实 8788 未被测试关闭。
+  - `tools/test_qt_detail_ui_fixes.py` 556/0、`tools/test_qt_artist_dialog_progress.py` 263/0。
+- **当前运行态**：`画师收集器.exe` 于 21:16:33 启动，Qt PID **49136**（Responding）、后端 PID **32628**（21:16:35，artists 711）；`data/logs/desktop.log` 正常。PID 随重开/重启变化，以 `/api/health` 与进程为准。旧 4512/35628 已停止；21:14:08 曾因并发重启/测试出现一次 `shutdown` 请求（来源主要是旧后台重启任务与探针交错），已重启新实例恢复，不影响当前数据。
 
 ### 14.11 2026-12-20 19:16–19:40 本地优先 + Eagle 后台集中入库（修复「卡住后图片进回收站」）
 

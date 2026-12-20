@@ -35,13 +35,14 @@ class ApiClient:
 
     # -- low level -----------------------------------------------------------
     def request(self, method: str, path: str, body: Any = None, timeout: float | None = None,
-                params: dict | None = None) -> Any:
+                params: dict | None = None, headers: dict | None = None) -> Any:
         if not path.startswith("/"):
             path = "/" + path
         url = self.base_url + path
         try:
             resp = self.session.request(
                 method.upper(), url, json=body, params=params,
+                headers=headers or None,
                 timeout=timeout if timeout is not None else self.timeout,
             )
         except requests.RequestException as exc:
@@ -78,6 +79,13 @@ class ApiClient:
 
     def delete(self, path: str, **kw: Any) -> Any:
         return self.request("DELETE", path, **kw)
+
+    def shutdown_app(self, timeout: float = 4.0) -> dict:
+        """请求本机后端优雅退出（仅供托盘「退出画师收集器」使用）。"""
+        return self.request(
+            "POST", "/api/app/shutdown", body={"confirm": True}, timeout=timeout,
+            headers={"X-Artist-Collector": "shutdown"},
+        )
 
     # -- media ---------------------------------------------------------------
     def media_url(self, ref: str | None) -> str:
