@@ -964,10 +964,12 @@ class EagleSyncExternalTests(unittest.TestCase):
         paths = [p for (_m, p, _b) in self.server.reqs("POST")]
         for forbidden in ("/api/v2/folder/create", "/api/v2/folder/update", "/api/v2/item/add", "/api/v2/item/update"):
             self.assertNotIn(forbidden, paths)
-        # 只做了只读 item/get（按 ids 核验/按 folders 枚举允许的根内文件夹），无任何写请求。
+        # 只做了只读 item/get（按 ids 批量核验、按 id 逐条补查、按 folders 枚举允许的根内文件夹），无任何写请求。
+        # 注：Eagle 对某些长 id 的批量 ids 查询会漏返（且报错不明确），``get_items_by_ids`` 会逐条按
+        # 单数 ``id`` 补查；这仍是只读请求。
         for (_m, p, body) in self.server.reqs("POST"):
             self.assertEqual(p, "/api/v2/item/get")
-            self.assertTrue("ids" in body or "folders" in body)
+            self.assertTrue("ids" in body or "folders" in body or "id" in body)
             if "folders" in body:
                 # 只允许枚举根内 allowed 文件夹；不得枚举外部文件夹。
                 self.assertTrue(set(body["folders"]).issubset({"ROOT1", "ROOT_CAT_ILL", "ROOT_OLD_ART", "ROOT_OLD_DCY", "ROOT_CAT_COS"}))

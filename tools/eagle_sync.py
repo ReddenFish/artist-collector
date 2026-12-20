@@ -731,6 +731,26 @@ def _shorten_title(title: str, artist_name: str, max_len: int = MAX_ITEM_NAME) -
     return clean_text(artist_name, max_len=max_len)
 
 
+_WIN_ILLEGAL_NAME_MAP = str.maketrans({
+    ":": "：", "/": "／", "\\": "＼", "*": "＊", "?": "？",
+    '"': "＂", "<": "＜", ">": "＞", "|": "｜",
+})
+
+
+def safe_eagle_item_name(name: str) -> str:
+    """把 Windows 文件名非法字符替换为全角字符，避免 Eagle 的“按 name 找媒体文件”失败。
+
+    Eagle 会把 title 当作 ``name`` 并据此定位 ``<name>.<ext>`` / ``<name>_thumbnail.png``；
+    FAT/NTFS 不允许半角 ``: / \\ * ? " < > |``，Eagle 写盘时会把它们去掉，但查文件仍按
+    原始 name 拼路径，结果就是“找不到文件”（如 “Hyperdimension: Girls Frontline”）。
+    在入库前统一做全角替换，写盘名与 metadata.name 就能一一对应。
+    """
+    text = str(name or "").translate(_WIN_ILLEGAL_NAME_MAP)
+    text = "".join(ch for ch in text if ch >= " " and ch not in "\x7f")
+    text = text.rstrip(" .")
+    return text or "无题"
+
+
 def work_image_candidates(work: Dict[str, Any]) -> List[str]:
     """只取 image（以及少数同义本地字段，仅 image 字符串缺失时兜底）。"""
     image = work.get("image")
@@ -812,7 +832,7 @@ def build_item(
     work_platform = _work_platform(work, key, artist)
     source_label = _source_label(work_platform, artist if work_platform == artist_platform(artist) else None)
 
-    name = _shorten_title(title, artist_name, MAX_ITEM_NAME)
+    name = safe_eagle_item_name(_shorten_title(title, artist_name, MAX_ITEM_NAME))
 
     tags: List[str] = []
     seen: Set[str] = set()

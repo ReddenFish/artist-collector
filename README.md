@@ -816,6 +816,15 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
   - 语法：`chrome --headless --dump-dom` 所用 Chromium 的 JS parser 校验 `bridge.js`/`popup_bridge.js` 通过；扩展 1.2.0 重载后桥保持 connected。
 - **使用**：扩展弹窗顶部开关可随时暂停采集桥；空闲时每 8 秒最多一次轻量轮询、每 25 秒一次心跳，不再有固定 2 秒轮询。
 
+### 14.13 2026-12-20 21:20–21:37 Eagle 半角冒号文件名修复（两件「找不到文件」）
+
+- **现象**：Eagle 的 Novelance 文件夹里 128 件中有 2 件（`Hyperdimension: Girls Frontline` 的 p0/p1）显示「找不到文件」；收集器里缩略图正常。检查发现磁盘上实际只有 `.jpg` 与 `_thumbnail.png`，`.info` 目录内缺少 `metadata.json` 对应的可访问名称且 Eagle 缩略图 API 按名字拼出的路径含 `Hyperdimension%3A...`（半角冒号 `:` 在 Windows 文件名中非法，Eagle 重命名/重建时无法生成该名称文件）。
+- **修复**：
+  - `tools/eagle_sync.py` 新增 `safe_eagle_item_name()`：在 `build_item` 落名时把 Windows 非法文件名字符 `\ / : * ? " < > |` 替换为全角对应字符（`: → ：` 等），并去除首尾空格/末尾点；`_shorten_title` 保留原长度截断（避免后缀被撑长）。`item_id` / URL / 去重键不受影响。
+  - 历史 2 件（`full_9304c1b2_pixiv_59171360_p0/p1`）已手动把 `.info` 内的 `metadata.json` `name` 及 `.jpg` / `_thumbnail.png` 文件名改为 `Hyperdimension： Girls Frontline — Novelance`；Eagle 缩略图 API 路径现在存在，128 件 `.info` 全部齐全。
+- **验证**：`tools/eagle_media.py` 7/7；`tools/test_eagle_link.py` 19/19（其中 4 项 no-write 断言更新为允许只读 singular `id` 补查）；`tools/test_eagle_tree_sync.py` 15/15；`tools/test_eagle_album_gallery.py` 4/4；真实 Eagle 128 件 metadata 含半角冒号 0 件、p0/p1 缩略图路径 `exists=True`。
+- **说明**：Eagle 界面如仍显示旧图，按 `Ctrl+R` 刷新或重开 Eagle 再点一次；历史 2 件已修复，新抓取（重启后端后）自动使用全角安全名。文件名里其它 Windows 非法字符同样会被替换，但不会改动作品标题/来源 URL。
+
 ### 14.12 2026-12-20 21:19 托盘驻留、右键退出与卡顿看门狗
 
 - **用户要求**（20:36）：点击前台图片会卡死；增加系统托盘图标，关闭主窗口后可从托盘重新打开，托盘右键可退出。
