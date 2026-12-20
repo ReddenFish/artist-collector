@@ -1901,9 +1901,13 @@ class ArtistDetailDialog(QDialog):
             self._right_auto_expanded = False
 
     def _header_band_mode(self) -> str:
-        """信息带排布：<620 纵向堆叠；620–899 左 A + 右侧 B/C 上下两列；≥900 三列。"""
+        """信息带排布：<720 纵向堆叠；720–899 左 A + 右侧 B/C 上下两列；≥900 三列。
+
+        两列模式需要 A(219) + B/C 最小舒适宽(约 480) + 间距/边距 ≈ 740px；低于 720 时
+        左侧内容区只有约 680px，继续两列会被 AlwaysOff 的横向滚动条裁切，因此改为堆叠。
+        """
         width = int(self.width() or 0)
-        if width < 620:
+        if width < 720:
             return "stack"
         if width < 900:
             return "two"

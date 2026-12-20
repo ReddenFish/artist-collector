@@ -1,6 +1,7 @@
 # 画师收集器 · 本地画师档案库（Qt 原生桌面版）
 
-> **2026-12-20 17:55 更新（最新）**：**Eagle 画廊“找不到文件”已处理**——新增本地缓存兜底（Eagle 媒体缺失时自动按画师缓存补回）与详情中栏「重新下载缺失图」按钮 / `POST /api/artists/<id>/redownload-missing`（Pixiv 可按页面重新下载原图，其它平台先走本地缓存）。实测真实数据：Novelance 128/128、BORI DONGJA 19/19 媒体均恢复为 HTTP 200；`test_qt_detail_ui_fixes.py` 556/0。当前运行态：后端 PID **12728**、Qt 窗口 PID **41092**（17:52 重启加载按钮）。详见 **§14.8**。
+> **2026-12-20 18:13 更新（最新）**：**作品画廊相册堆叠补到 Eagle 画廊**——此前只有“爬虫作品”视图按作品相册折叠，详情默认展示的 Eagle 画廊是平铺的。新增 `annotate_eagle_gallery`：复用爬虫作品的相册字段、合并“Eagle 条目已被清理但本地缓存仍在”的页面、把 Eagle 原生多图项目按作品 URL 归组，并按实际存在的页面数校正徽标（如 Novelance `57608263` 由 10 校正为 9）。真实数据 Novelance：Eagle 画廊 151 项（含 23 张本地缓存页），折叠为 82 张可见卡片、21 个多图相册；Eagle 新媒体 151/151、本地缓存 31/31 均可读；`test_eagle_album_gallery.py` 4/4、`test_album_fields.py` 18/18、`test_qt_eagle_gallery.py` 189/0、`test_qt_detail_ui_fixes.py` 556/0。另修复窄窗（<720px）详情头部两列横向溢出：改为纵向堆叠。后端 PID **1732**、Qt 窗口 pythonw PID **23856**（用户 18:13:59 重新打开，已加载新代码）。详见文末 **§14.9**。  
+> **2026-12-20 17:55 更新（最新）**：**Eagle 画廊“找不到文件”已处理**——新增本地缓存兜底（Eagle 媒体缺失时自动按画师缓存补回）与详情中栏「重新下载缺失图」按钮 / `POST /api/artists/<id>/redownload-missing`（Pixiv 可按页面重新下载原图，其它平台先走本地缓存）。实测真实数据：Novelance 128/128、BORI DONGJA 19/19 媒体均恢复为 HTTP 200；`test_qt_detail_ui_fixes.py` 556/0。当前运行态：后端 PID **12728**、Qt 窗口 PID **41092**（17:52 重启加载按钮）。详见 **§14.8**。  
 
 > **2026-12-20 16:10 更新（最新）**：**Pixiv 全量分页已修复**——此前只取作品页第一页（Novelance 48 件）；现先读登录态 `/ajax/user/<uid>/profile/all` 拿全部作品 ID，再逐条取详情/多页，并支持 `known_ids` 预过滤。实测 Novelance 由 86 件补全为 **107 件（67 个基础作品，补回 19 件 2015–2016 旧作）**，再次增量更新 0 下载。另修复：Eagle `get_items_by_ids` 批量 `ids` 查询漏掉长 ID 导致 21 条“已尝试从回收站恢复”误报（改用逐条 `{"id":...}` 兜底，`eagle_sync` 实跑 **292 件已存在、0 失败**）；本地缓存 + 自动补入库、增量更新（含定时）、Eagle 重复/空壳自愈均已实测。详见 **§14.7**；§13.5 的“尚未验证”为 01:00 时点记录。
 
@@ -784,3 +785,17 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 - **同轮修复**：`tools/eagle_sync.py:get_items_by_ids` 对批量查询漏掉的长 `full_...` id 逐条改用 `{"id": ...}` 兜底（106/106 命中）；`upload_crawler_works` 在多页 Pixiv 场景优先复用同页确定性 id、再按 SHA-256 指纹、最后才允许非 `_pN` 作品按 URL 复用（避免 86 件折叠成 51 个条目）；用户清理过的重复 Eagle 条目不会自动重建，以免再次弹重复提示；Eagle 搜索索引 151 条 vs 磁盘 metadata 172 条属 Eagle 自身索引差异（媒体经本地/兜底可读），不自动删除用户既有素材。
 - **当前运行态（17:52）**：后端 PID **12728**（含 redownload/本地兜底/指纹修复）；Qt 窗口 PID **41092**（已重启加载按钮，标题「画师收集器」）；Chrome 桥已连接、扩展 1.2.0 最新版；artists 711、stats 约 3,761 件（动态数据）。
 - **限制**：本地兜底只覆盖本软件缓存过的图片；若用户清空本地缓存且 Eagle 条目已删除，X 作品需重抓（依赖 Chrome 桥），Pixiv 可重新下载；用户主动删除的 Eagle 条目保持删除状态。
+
+### 14.9 2026-12-20 17:56–18:13 修复记录（Eagle 画廊相册堆叠 + 窄窗溢出）
+
+- **问题**：详情页默认展示 Eagle 画廊（`eagle_works`），但 `annotate_album_fields` 只作用于爬虫作品 `crawler_works`；`_work_from_eagle_item` 不带 `album_id/album_count/is_album`，因此 Eagle 画廊里同一作品的第 2 页/多图项目全部平铺，没有相册折叠和「相册 · N」徽标。
+- **实现**（`app/server.py`）：新增 `annotate_eagle_gallery(eagle_works, crawler_works, data_dir)`，在 `get_view` 返回前调用：
+  1. 以 `eagle_item_id`（其次 `source+work_id/key`）把爬虫作品的相册字段映射到对应 Eagle 条目；
+  2. 爬虫作品对应的 Eagle 条目被用户清理/回收、但 `data/images/crawler/<artist_id>/` 仍有本地缓存页时，把这些页补回画册；若只缺部分页（如 p9 被清理），仍保留该页在相册中的位置说明，但徽标数量按**实际存在卡片**校正；
+  3. Eagle 原生多图条目（如 ArtStation 项目、包含多页的旧条目）按规范化作品 URL 归组为相册；`_pN` 页面按 N 排序；
+  4. 最后按组内可见卡片数重写 `album_count`（仅 1 张时清掉相册标记），避免「相册 · 10」却只能看到 9 张。
+- **真实数据实测（Novelance，`pixiv_10710834`）**：`eagle_works` 151 项 = 106 个 Pixiv 条目 + 38 个 ArtStation 原生条目 + 7 个其它原生条目；合并本地缓存 23 页后共 128 项。`WorkGrid` 可见卡 **82** 张、相册徽标 **21** 个（多图作品折叠），其中 `57608263` 徽标由错误的 10 校正为 **9**（Eagle 仅存 p0–p8，p9 与 p0 复用同一条目，故合并为 9 张可见卡）。所有媒体：Eagle 151/151、本地缓存 31/31 均 HTTP 200；Eagle 画廊的本地缓存页由既有兜底路由 `/api/eagle/media/<item_id>` 返回。
+- **窄窗修复**：`qt_app/widgets/artist_dialog.py:_header_band_mode` 的纵向堆叠阈值由 `<620` 调整为 `<720`。两列模式需 A(219)+B/C 约 480+边距 ≈ 740px；640/699 宽的详情左栏此前被 `ScrollBarAlwaysOff` 裁掉右侧（`test_qt_eagle_gallery.py` 报 37px 横向溢出，真实 Novelance 探针 101px）。调整后 640×800 详情 `hbar max=0`，真实探针 640 宽 `content=604/viewport=604`。
+- **测试**：`tools/test_eagle_album_gallery.py` 4/4；`tools/test_album_fields.py` 18/18；`tools/test_qt_eagle_gallery.py` 189/0（含 640×800、699×812 截图与大师评级交互）；`tools/test_qt_detail_ui_fixes.py` 556/0。
+- **运行态（18:10）**：后端 PID **1732**（加载相册标注与窄窗修复）；桌面由 `画师收集器.exe` 重启为 pythonw PID **45672**，复用 1732。Chrome 扩展 1.2.0 与桥保持连接。
+- **边界**：Eagle 原生多图项目没有可靠的“作品 id”字段，按规范化 URL/标题归组；用户手工放在同一目录下的无关素材不会被合并，也不会被删除。Eagle 搜索索引 151 vs 磁盘 metadata 172 的差异仍属 Eagle 自身索引问题，本程序不自动清理用户素材。

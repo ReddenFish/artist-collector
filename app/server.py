@@ -1670,6 +1670,148 @@ def load_crawler_works_doc(cfg, artist_id):
     return doc
 
 
+def annotate_eagle_gallery(eagle_works, crawler_works, *, data_dir=None, base_url=None):
+    """给 Eagle 画廊补充相册字段，并把 Eagle 中缺失但本地仍有缓存的爬虫作品合并进来。
+
+    详情页在 Eagle 画廊非空时优先展示 Eagle 列表，而 Eagle 条目不携带相册信息，
+    且用户清理重复项后可能缺失部分爬虫作品。此函数：
+      1. 按 eagle_item_id 把 crawler_works 的 source/album_* 复制到对应 Eagle 条目；
+      2. 对 Eagle 中已不存在的爬虫作品，若本地缓存仍可读取，则追加为作品（媒体走
+         /api/eagle/media/<id> 的本地兜底），保证相册页完整；
+      3. 对未映射的 Eagle 原生条目（如 ArtStation 导入的多图项目），按同一作品页面
+         URL 归为相册（ArtStation /artwork/<hash>、Pixiv /artworks/<id>）。
+    """
+    if not isinstance(eagle_works, list):
+        return eagle_works
+    crawler_list = [w for w in (crawler_works or []) if isinstance(w, dict)]
+    by_eid = {}
+    for cw in crawler_list:
+        eid = to_str(cw.get("eagle_item_id")).strip()
+        if eid:
+            by_eid.setdefault(eid, []).append(cw)
+    present = set()
+    out = []
+    for ew in eagle_works:
+        if not isinstance(ew, dict):
+            continue
+        w = dict(ew)
+        eid = to_str(w.get("eagle_item_id") or w.get("key") or "").strip()
+        present.add(eid)
+        matches = by_eid.get(eid) or []
+        if matches:
+            cw = matches[0]
+            for key in ("album_id", "album_index", "album_count", "is_album", "work_id",
+                        "page_count", "media_index", "assets_count", "hash_id", "project_id"):
+                if cw.get(key) not in (None, ""):
+                    w[key] = cw[key]
+            if cw.get("source"):
+                w["source"] = to_str(cw.get("source")).strip().lower()
+            if not w.get("url") and cw.get("url"):
+                w["url"] = cw["url"]
+        out.append(w)
+
+    # 2) Eagle 中缺失但本地有缓存的爬虫作品：合并进画廊，避免相册/作品凭空消失。
+    merged_missing = 0
+    if eagle_media_api is not None:
+        for cw in crawler_list:
+            eid = to_str(cw.get("eagle_item_id")).strip()
+            if not eid or eid in present:
+                continue
+            has_media = False
+            try:
+                has_media = eagle_media_api.local_fallback_media(eid, "original", data_dir=data_dir) is not None
+            except Exception:
+                has_media = False
+            if not has_media:
+                continue
+            present.add(eid)
+            url = eagle_media_api.media_url(eid, "original", base_url)
+            try:
+                thumb = eagle_media_api.media_url(eid, "thumb", base_url) if eagle_media_api.has_thumbnail(eid, data_dir=data_dir) else url
+            except Exception:
+                thumb = url
+            w = {
+                "key": eid,
+                "work_id": to_str(cw.get("work_id") or eid),
+                "eagle_item_id": eid,
+                "title": to_str(cw.get("title")).strip() or "Eagle 作品",
+                "image": url,
+                "thumb": thumb,
+                "width": to_int(cw.get("width"), 0),
+                "height": to_int(cw.get("height"), 0),
+                "url": to_str(cw.get("url")),
+                "source": to_str(cw.get("source")).strip().lower(),
+                "storage": "local",
+                "from_local_cache": True,
+            }
+            for key in ("album_id", "album_index", "album_count", "is_album",
+                        "page_count", "media_index", "assets_count", "hash_id", "project_id"):
+                if cw.get(key) not in (None, ""):
+                    w[key] = cw[key]
+            out.append(w)
+            merged_missing += 1
+
+    # 3) Eagle 原生条目按作品页面 URL 归组（ArtStation / Pixiv 多图）。
+    groups = {}
+    hints = {}
+    for pos, w in enumerate(out):
+        if w.get("album_id") and (w.get("is_album") or to_int(w.get("album_count"), 1) > 1):
+            continue  # 已从爬虫作品继承相册信息
+        url = to_str(w.get("url") or w.get("website")).strip()
+        source = ""
+        album_id = ""
+        m = re.search(r"pixiv\.net/(?:[a-z]{2}/)?artworks/(\d+)", url, re.IGNORECASE)
+        if m:
+            source, album_id = "pixiv", "pixiv_" + m.group(1)
+        if not album_id:
+            m = re.search(r"artstation\.com/artwork/([A-Za-z0-9]+)", url, re.IGNORECASE)
+            if m:
+                source, album_id = "artstation", m.group(1)
+        if not album_id:
+            eid = to_str(w.get("eagle_item_id") or w.get("key"))
+            m = re.search(r"_pixiv_(\d+)(?:_p(\d+))?$", eid, re.IGNORECASE)
+            if m:
+                source, album_id = "pixiv", "pixiv_" + m.group(1)
+        if not album_id:
+            continue
+        groups.setdefault((source, album_id), []).append(pos)
+        hints[pos] = (source, album_id)
+    for (source, album_id), positions in groups.items():
+        count = len(positions)
+        if count <= 1:
+            continue
+        for idx, pos in enumerate(positions):
+            w = out[pos]
+            w["source"] = source
+            w["album_id"] = album_id
+            w["album_index"] = idx
+            w["album_count"] = max(count, to_int(w.get("album_count"), 1))
+            w["is_album"] = True
+
+    # 4) 以「本画廊实际可见卡片数」校正相册计数：Pixiv 声明页数可能包含重复页
+    #    （如 57608263 的 p9 与 p0 复用同一 Eagle 条目），或个别页在本机缺失；
+    #    徽标数字必须与实际能展开的卡片数一致，避免「相册 · 10」却只能展开 9 张。
+    albums = {}
+    for w in out:
+        aid = to_str(w.get("album_id")).strip()
+        if not aid:
+            continue
+        src = to_str(w.get("source")).strip().lower()
+        albums.setdefault((src, aid), []).append(w)
+    for members in albums.values():
+        count = len(members)
+        for idx, w in enumerate(members):
+            if count > 1:
+                w["album_count"] = count
+                w["is_album"] = True
+                w["album_index"] = idx
+            else:
+                w["album_count"] = 1
+                w["is_album"] = False
+                w["album_index"] = 0
+    return out
+
+
 COVER_WORKS_LIMIT = 6
 _COVER_PAGE_SUFFIX_RE = re.compile(r"_p\d+$", re.IGNORECASE)
 _COVER_INDEX_SUFFIX_RE = re.compile(r"_\d+$")
@@ -2103,6 +2245,11 @@ class Repo:
                         except Exception:
                             # Eagle 未启动/超时不应拖垮画师详情；字段仍返回空列表。
                             eagle_works = []
+                        if eagle_works:
+                            eagle_works = annotate_eagle_gallery(
+                                eagle_works, crawler_works,
+                                data_dir=self.cfg.data_dir, base_url=base_url,
+                            )
                 linked_accounts = []
                 if crawl_links_api is not None:
                     try:
