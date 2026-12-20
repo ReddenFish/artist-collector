@@ -1,5 +1,7 @@
 # 画师收集器 · 本地画师档案库（Qt 原生桌面版）
 
+> **2026-12-20 17:55 更新（最新）**：**Eagle 画廊“找不到文件”已处理**——新增本地缓存兜底（Eagle 媒体缺失时自动按画师缓存补回）与详情中栏「重新下载缺失图」按钮 / `POST /api/artists/<id>/redownload-missing`（Pixiv 可按页面重新下载原图，其它平台先走本地缓存）。实测真实数据：Novelance 128/128、BORI DONGJA 19/19 媒体均恢复为 HTTP 200；`test_qt_detail_ui_fixes.py` 556/0。当前运行态：后端 PID **12728**、Qt 窗口 PID **41092**（17:52 重启加载按钮）。详见 **§14.8**。
+
 > **2026-12-20 16:10 更新（最新）**：**Pixiv 全量分页已修复**——此前只取作品页第一页（Novelance 48 件）；现先读登录态 `/ajax/user/<uid>/profile/all` 拿全部作品 ID，再逐条取详情/多页，并支持 `known_ids` 预过滤。实测 Novelance 由 86 件补全为 **107 件（67 个基础作品，补回 19 件 2015–2016 旧作）**，再次增量更新 0 下载。另修复：Eagle `get_items_by_ids` 批量 `ids` 查询漏掉长 ID 导致 21 条“已尝试从回收站恢复”误报（改用逐条 `{"id":...}` 兜底，`eagle_sync` 实跑 **292 件已存在、0 失败**）；本地缓存 + 自动补入库、增量更新（含定时）、Eagle 重复/空壳自愈均已实测。详见 **§14.7**；§13.5 的“尚未验证”为 01:00 时点记录。
 
 > **Round 31 收尾终版（2026-12-19 23:12 更新；独立 QA 报告沿用 round31 编号，22:35 后新增项以 Round 32 记）**：本轮在 Round 31 基础上完成收尾：**首页封面改为按自然宽高比的瀑布流**（`MOSAIC_MAX_ROWS=3`；尺寸缺失/旧数据回退六格；不再把“最多 6 格”当默认版式）、**收藏夹分隔条可拖动拉伸**（默认 252px、220–420px、≤页宽 35%，双击复位，`artists/railWidth` 记忆）、**收藏夹目录颜色最终落盘**（目录右键指定/清除、行着色，`folder.color` GET/PATCH；画师卡颜色入口/色条已移除）、**详情中栏优先直读 Eagle 画廊**（`eagle_works`，相册按 `(source, album_id)` 折叠、来源切换、缺省回退爬虫作品/代表作）+ **大师评级 `is_master` 标记与筛选**、**960 抓取时自动展开底部并保留上浮进度条**、**爬虫默认直传 Eagle**（先关联 Eagle 文件夹；不落本地镜像，失败保留旧作品）、**全站爬虫共享 2.0s 最小间隔/串行**、**X 资料关联链接只读聚合（`linked_accounts`，不自动合并/抓取其他平台）**、**代表作预览体积压缩**（3281 文件，3225 压缩/56 跳过，8.93GB→1.82GB，-79.68%）。**验收**：QA 独立终版矩阵 **586 PASS / 0 FAIL**（A/B 76、D 192、E 50、G 112、H 49；Round 32 后端 20、Eagle 只读 12、大师 UI 16、拼图 59；22:59 前最后复跑，三处中途失败均已修复，无未解决 P0/P1、1 条 P3 观察）；独立报告 `data/logs/qa_round31.md`（23:03:36 落盘，22,652 B，sha256 `176a0ecda48ad4303f934b7513ebe5bbef689fe4d995830af0d97947fe2bf277`），证据 28 文件在 `app/screenshots/qt/round31-qa/`；`docs/qt-requirements-audit.md` 17:35:46 旧版仍是 Round 28 历史，未同步本轮。 QA 最终报告见 `data/logs/qa_round31.md`、§10“Round 31 收尾终版测试”与 [`docs/qt-verification.md`](docs/qt-verification.md) §15；QA 报告不改。**真实边界**：本轮真实 Eagle 唯一写入是 Lead 22:11 前在真实界面为「可乐米mi」绑定 Eagle 文件夹，属用户主动操作；真实只读 8788 全程未由 docs-qa 写入，真实目录颜色 PATCH/收藏夹删除/重新抓取/外部抓取/登录/同步未由 docs-qa 执行。22:41 起用户转来 Pixiv 过度访问提醒后停止真实 Pixiv 抓取；未再由 QA/Lead 发起真实 Pixiv 抓取。
@@ -767,3 +769,18 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 - **当前运行态（16:05 重启）**：后端 PID **46624**；Chrome 桥 connected（8 平台 Cookie 已同步）；扩展 1.2.0 已加载最新 `browser_collect.js`；`/api/health` ok、artists 711（动态）、`/api/stats` 3761 件作品（动态）；Eagle state `status=ok/failed=0/items_imported=292`。
 - **测试**：`tools/test_browser_collect_fixture.py` **21/21（297 断言）**；`tools/test_chrome_bridge.py` 8/8；`tools/test_eagle_media.py` 7/7；`tools/test_scheduler_auto_crawl.py` 29/0；`tools/test_crawler_login.py` **833/0**；`eagle_sync --dry-run` 与真实同步均 0 失败。以上为隔离/mock 自动测试 + 本节列出的真实链路实测，不代表其他平台真实登录 E2E。
 - **仍需注意**：Pixiv 继续低频使用（曾收过度访问提醒）；扩展更新后需在 `chrome://extensions` 重新加载；Eagle API 列表索引与磁盘 metadata 数量可能不一致，程序不主动删除用户既有 Eagle 素材；ArtStation/B站/微博/米画师/小红书真实登录 E2E 仍未验收。
+
+### 14.8 2026-12-20 17:00–17:55 修复记录（Eagle 破图、本地兜底与重新下载）
+
+- **问题**：用户在 Eagle 中清理重复项/删除空文件夹后，部分已入库条目被移入回收站或 `.info` 丢失，作品详情画廊出现「找不到文件」。爬虫作品虽本地缓存仍在，但详情 `eagle_works` 直接引用 Eagle 条目 id，导致破图。
+- **本地缓存兜底**：`app/server.py` 的 Eagle 媒体路由（`/api/eagle/media/<item_id>`）在 Eagle 解析不到文件时，按 `item_id` 在 `data/images/crawler/<artist_id>/` 的本地缓存中查找（先按 `works` 记录映射，再按条目文件名/哈希兜底）；找到即返回本地图片，仍无则返回 404 JSON，不导致页面崩溃。
+- **重新下载缺失图**：
+  - 新增 `app/media_redownload.py` 与 `POST /api/artists/<artist_id>/redownload-missing`：遍历该画师 Eagle 画廊条目，健康项跳过；失效项先走本地缓存；无缓存时按来源重新下载（Pixiv：作品页 `pixiv_ajax_pages` + 原图带 Referer；X：优先取本地缓存/Chrome 桥，不匿名硬刷；其它平台缺缓存时明确报不支持），校验图片后写回 `data/images/crawler/<artist_id>/` 并重读。接口幂等：再次调用只会报告 `cached`，不会重复下载。
+  - 详情中栏标题右侧新增「重新下载缺失图」按钮（`dtMidRepairBtn`，仅 Eagle 画廊模式显示）；点击后提示「已检查 N 张（正常 M 张）：X 张使用本地缓存恢复，重新下载 Y 张」；失败项会给出示例原因，并自动刷新画廊。
+- **实测（17:45–17:52，真实 8788 + 真实 Eagle 库）**：
+  - Novelance（`pixiv_10710834`）：检查 128 张，首轮 120 正常 + **重新下载 8 张**；再次调用 8 张全部走本地缓存（`cached=8`），`/api/eagle/media` **128/128 HTTP 200**；本地缓存 `data/images/crawler/pixiv_10710834` 由 21 → 31 个文件。
+  - BORI DONGJA（`twitter_boridongja`）：检查 19 张，11 正常 + 8 张本地缓存恢复，`/api/eagle/media` **19/19 HTTP 200**。
+  - Qt 回归 `tools/test_qt_detail_ui_fixes.py` **556/0**；真实 API 的 offscreen 探针确认 Novelance 详情 `eagle/128 件` 下按钮可见且可用，截图 `app/screenshots/qt/round32/lead_detail_redownload_btn.png`。
+- **同轮修复**：`tools/eagle_sync.py:get_items_by_ids` 对批量查询漏掉的长 `full_...` id 逐条改用 `{"id": ...}` 兜底（106/106 命中）；`upload_crawler_works` 在多页 Pixiv 场景优先复用同页确定性 id、再按 SHA-256 指纹、最后才允许非 `_pN` 作品按 URL 复用（避免 86 件折叠成 51 个条目）；用户清理过的重复 Eagle 条目不会自动重建，以免再次弹重复提示；Eagle 搜索索引 151 条 vs 磁盘 metadata 172 条属 Eagle 自身索引差异（媒体经本地/兜底可读），不自动删除用户既有素材。
+- **当前运行态（17:52）**：后端 PID **12728**（含 redownload/本地兜底/指纹修复）；Qt 窗口 PID **41092**（已重启加载按钮，标题「画师收集器」）；Chrome 桥已连接、扩展 1.2.0 最新版；artists 711、stats 约 3,761 件（动态数据）。
+- **限制**：本地兜底只覆盖本软件缓存过的图片；若用户清空本地缓存且 Eagle 条目已删除，X 作品需重抓（依赖 Chrome 桥），Pixiv 可重新下载；用户主动删除的 Eagle 条目保持删除状态。

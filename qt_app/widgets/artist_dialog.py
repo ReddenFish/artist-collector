@@ -292,6 +292,12 @@ QPushButton#dtRetryBtn {
     border-radius: 8px; padding: 8px 18px; font-weight: 600; font-size: 12.5px;
 }
 QPushButton#dtRetryBtn:hover { background: $card_hover; border-color: #3a414b; }
+QPushButton#dtMidRepairBtn {
+    background: $surface2; color: $text; border: 1px solid $border;
+    border-radius: 7px; padding: 5px 10px; font-weight: 600; font-size: 12px;
+}
+QPushButton#dtMidRepairBtn:hover { background: $card_hover; border-color: #3a414b; }
+QPushButton#dtMidRepairBtn:disabled { color: $muted; }
 
 /* ---- 分类与二级标签编辑（仅插画师详情的左栏） ---- */
 QLabel#dtTaxSectionHint { color: $muted; font-size: 11.5px; background: transparent; }
@@ -1547,6 +1553,13 @@ class ArtistDetailDialog(QDialog):
         self.mid_count.setTextFormat(Qt.PlainText)
         row.addWidget(self.mid_count)
         row.addStretch(1)
+        self.mid_repair_btn = make_button(
+            "重新下载缺失图", "", "dtMidRepairBtn",
+            "检查 Eagle 中缺失/损坏的图片：本地有缓存会自动显示，没有的重新下载（目前支持 Pixiv）",
+        )
+        self.mid_repair_btn.setVisible(False)
+        self.mid_repair_btn.clicked.connect(self._redownload_missing)
+        row.addWidget(self.mid_repair_btn)
         hv.addLayout(row)
         self.mid_sub = QLabel("")
         self.mid_sub.setObjectName("dtMidSub")
@@ -3821,6 +3834,11 @@ class ArtistDetailDialog(QDialog):
         n = len(self._works)
         platform = platform_label(self.artist.get("platform")) if self.artist.get("platform") else "未知来源"
         eagle_mode = bool(n) and getattr(self, "_gallery_source", "crawler") == "eagle"
+        if hasattr(self, "mid_repair_btn"):
+            busy = bool(getattr(self, "_redownload_busy", False))
+            self.mid_repair_btn.setVisible(eagle_mode and self._detail_loaded)
+            self.mid_repair_btn.setEnabled(not busy and self.api is not None)
+            self.mid_repair_btn.setText("正在补回…" if busy else "重新下载缺失图")
         if hasattr(self, "mid_title"):
             self.mid_title.setText("Eagle 作品" if eagle_mode else "完整作品")
         reps = self._rep_source()
@@ -3850,6 +3868,57 @@ class ArtistDetailDialog(QDialog):
             ))
         else:
             self.mid_sub.setText("爬虫作品 · 来自 %s · 正在载入…" % platform)
+
+    def _redownload_missing(self) -> None:
+        """检查 Eagle 画廊中缺失/损坏的图片：本地缓存自动兜底，缺失的重新下载。"""
+        if self._closed or self.api is None or getattr(self, "_redownload_busy", False):
+            return
+        if getattr(self, "_gallery_source", "crawler") != "eagle":
+            return
+        self._redownload_busy = True
+        self._update_mid_header()
+
+        def work():
+            return self.api.post("/api/artists/%s/redownload-missing" % self.artist_id, {})
+
+        def ok(res):
+            self._redownload_busy = False
+            if not self._alive():
+                return
+            res = res if isinstance(res, dict) else {}
+            checked = int(res.get("checked") or 0)
+            healthy = int(res.get("healthy") or 0)
+            cached = int(res.get("cached") or 0)
+            got = int(res.get("redownloaded") or 0)
+            failed = res.get("failed") or []
+            if res.get("ok") is False:
+                msg = str(res.get("message") or "读取 Eagle 失败")
+                self._notify("补回失败：" + msg, "error", 6000)
+            elif not (cached or got or failed):
+                self._notify("Eagle 画廊检查完成：%d 张图片均正常。" % checked, "ok", 4000)
+            else:
+                parts = []
+                if cached:
+                    parts.append("%d 张使用本地缓存恢复" % cached)
+                if got:
+                    parts.append("重新下载 %d 张" % got)
+                if failed:
+                    parts.append("%d 张仍需处理" % len(failed))
+                text = "已检查 %d 张（正常 %d 张）：%s。" % (checked, healthy, "，".join(parts))
+                if failed:
+                    first = failed[0]
+                    text += " 例：%s（%s）" % (str(first.get("title") or first.get("item_id") or "")[:28], str(first.get("reason") or "")[:60])
+                self._notify(text, "ok" if not failed else "info", 6500)
+            self._load_detail(quiet=True)
+
+        def err(exc):
+            self._redownload_busy = False
+            if not self._alive():
+                return
+            self._update_mid_header()
+            self._notify("补回缺失图失败：" + _error_text(exc), "error", 6000)
+
+        self._async(work, ok, err)
 
     def _make_state_widget(self, title: str, subtitle: str = "", retry: bool = False) -> QWidget:
         w = QWidget(self.mid_content)

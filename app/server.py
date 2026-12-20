@@ -98,6 +98,10 @@ try:
 except Exception:  # pragma: no cover - Eagle 媒体直读模块缺失时相关路由返回 503
     eagle_media_api = None
 try:
+    import media_redownload as media_redownload_api
+except Exception:  # pragma: no cover - 缺失图补下模块不可用时路由返回 503
+    media_redownload_api = None
+try:
     import crawl_links as crawl_links_api
 except Exception:  # pragma: no cover - 关联链接 sidecar 模块缺失时仅返回空列表
     crawl_links_api = None
@@ -5779,6 +5783,25 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
             following_api.handle_api(ctx, self, api[1:], method, error_cls=ApiError)
             return
 
+        # 补回 Eagle 画廊缺失图：只读检查 Eagle 媒体，缺失时用本地缓存或重下 Pixiv 原图。
+        if len(api) == 3 and api[0] == "artists" and api[2] == "redownload-missing":
+            if method != "POST":
+                raise ApiError(405, "method_not_allowed", "该接口仅支持 POST。", headers=allow("POST, OPTIONS"))
+            if media_redownload_api is None:
+                raise ApiError(503, "redownload_unavailable", "缺失图补下模块不可用（app/media_redownload.py 加载失败）。")
+            artist_id = str(api[1] or "").strip()
+            available, _warning, _doc, artists = ctx.repo.snapshot()
+            artist = next((a for a in (artists or []) if isinstance(a, dict) and str(a.get("id") or "") == artist_id), None)
+            if artist is None:
+                raise ApiError(404, "artist_not_found", "找不到画师：%s" % artist_id)
+            try:
+                payload = media_redownload_api.redownload_missing_for_artist(ctx.cfg.data_dir, artist)
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                raise ApiError(500, "redownload_failed", "重新下载缺失图失败：%s" % str(exc)[:160])
+            self._send_json(200, payload)
+            return
+
         if api == ["health"]:
             if not is_get:
                 raise ApiError(405, "method_not_allowed", "该接口仅支持 GET。", headers=allow("GET, HEAD"))
@@ -5982,6 +6005,16 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
             try:
                 media_file = eagle_media_api.resolve_media_file(item_id, kind, data_dir=ctx.cfg.data_dir)
             except eagle_media_api.EagleMediaError as exc:
+                # 用户在 Eagle 中清理重复项/回收站后，原条目 .info 可能已不存在；
+                # 此时回退到本地爬虫缓存图，避免软件画廊出现破图（不往 Eagle 重新写重复项）。
+                local_file = None
+                try:
+                    local_file = eagle_media_api.local_fallback_media(item_id, kind, data_dir=ctx.cfg.data_dir)
+                except Exception:  # noqa: BLE001 - 兜底查找失败仍返回原始 Eagle 错误
+                    local_file = None
+                if local_file is not None:
+                    self._serve_file(local_file, "private, max-age=300", support_range=True)
+                    return
                 raise ApiError(exc.status, exc.code, exc.message)
             self._serve_file(media_file.path, "private, max-age=300", support_range=True)
             return

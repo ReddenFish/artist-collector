@@ -224,6 +224,53 @@ def media_url(item_id: str, kind: str = "original", base_url: Optional[str] = No
     return "%s/api/eagle/media/%s?kind=%s" % (base, urllib.parse.quote(item_id, safe=""), kind)
 
 
+_LOCAL_FALLBACK_EXTS = ("jpg", "jpeg", "png", "webp", "gif")
+
+
+def local_fallback_media(item_id: str, kind: str = "thumb", *, data_dir: Any = None) -> Optional[Path]:
+    """Eagle 媒体被回收站/重复清理移除时，按 eagle_item_id 找回本地爬虫缓存图。
+
+    用户在 Eagle 中清理重复项后，部分工作引用的 Eagle 条目会进回收站或失去 .info；
+    软件画廊仍应能显示这些作品，因此从 data/crawler/works/*.json 找到对应工作，
+    再返回 data/images/crawler/<artist>/<work.key>.<ext>。只读、不修改 Eagle 库。
+    """
+    raw_id = str(item_id or "").strip()
+    if not raw_id or not _ID_RE.match(raw_id):
+        return None
+    root = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parent.parent / "data"
+    root = root.resolve()
+    works_dir = root / "crawler" / "works"
+    if not works_dir.is_dir():
+        return None
+    images_root = (root / "images" / "crawler").resolve()
+    for doc_path in sorted(works_dir.glob("*.json")):
+        try:
+            doc = json.loads(doc_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        works = doc.get("works") if isinstance(doc, dict) else None
+        if not isinstance(works, list):
+            continue
+        artist_dir = doc_path.stem
+        for work in works:
+            if not isinstance(work, dict):
+                continue
+            if str(work.get("eagle_item_id") or "").strip() != raw_id:
+                continue
+            key = str(work.get("key") or "").strip()
+            if not key or "/" in key or "\\" in key or ".." in key:
+                continue
+            for ext in _LOCAL_FALLBACK_EXTS:
+                candidate = (images_root / artist_dir / (key + "." + ext)).resolve()
+                try:
+                    candidate.relative_to(images_root)
+                except ValueError:
+                    continue
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
 def _eagle_request_json(method: str, path: str, payload: Optional[Dict[str, Any]] = None, *, base_url: Optional[str] = None, timeout: float = 8.0) -> Any:
     base = _eagle_base(base_url)
     if not base:
