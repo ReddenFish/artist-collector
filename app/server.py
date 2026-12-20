@@ -1715,35 +1715,58 @@ def annotate_eagle_gallery(eagle_works, crawler_works, *, data_dir=None, base_ur
     if eagle_media_api is not None:
         for cw in crawler_list:
             eid = to_str(cw.get("eagle_item_id")).strip()
-            if not eid or eid in present:
+            if eid and eid in present:
                 continue
-            has_media = False
-            try:
-                has_media = eagle_media_api.local_fallback_media(eid, "original", data_dir=data_dir) is not None
-            except Exception:
+            if eid:
                 has_media = False
-            if not has_media:
-                continue
-            present.add(eid)
-            url = eagle_media_api.media_url(eid, "original", base_url)
-            try:
-                thumb = eagle_media_api.media_url(eid, "thumb", base_url) if eagle_media_api.has_thumbnail(eid, data_dir=data_dir) else url
-            except Exception:
-                thumb = url
-            w = {
-                "key": eid,
-                "work_id": to_str(cw.get("work_id") or eid),
-                "eagle_item_id": eid,
-                "title": to_str(cw.get("title")).strip() or "Eagle 作品",
-                "image": url,
-                "thumb": thumb,
-                "width": to_int(cw.get("width"), 0),
-                "height": to_int(cw.get("height"), 0),
-                "url": to_str(cw.get("url")),
-                "source": to_str(cw.get("source")).strip().lower(),
-                "storage": "local",
-                "from_local_cache": True,
-            }
+                try:
+                    has_media = eagle_media_api.local_fallback_media(eid, "original", data_dir=data_dir) is not None
+                except Exception:
+                    has_media = False
+                if not has_media:
+                    # Eagle 文件夹索引偶尔漏掉仍存在于磁盘的条目（如 120 件只列 117 件）；
+                    # 只要 .info 媒体可读就补回画廊，避免作品从详情页凭空消失。
+                    try:
+                        has_media = eagle_media_api.resolve_media_file(
+                            eid, "original", data_dir=data_dir,
+                        ) is not None
+                    except Exception:
+                        has_media = False
+                if not has_media:
+                    continue
+                present.add(eid)
+                url = eagle_media_api.media_url(eid, "original", base_url)
+                try:
+                    thumb = eagle_media_api.media_url(eid, "thumb", base_url) if eagle_media_api.has_thumbnail(eid, data_dir=data_dir) else url
+                except Exception:
+                    thumb = url
+                w = {
+                    "key": eid,
+                    "work_id": to_str(cw.get("work_id") or eid),
+                    "eagle_item_id": eid,
+                    "title": to_str(cw.get("title")).strip() or "Eagle 作品",
+                    "image": url,
+                    "thumb": thumb,
+                    "width": to_int(cw.get("width"), 0),
+                    "height": to_int(cw.get("height"), 0),
+                    "url": to_str(cw.get("url")),
+                    "source": to_str(cw.get("source")).strip().lower(),
+                    "storage": "local",
+                    "from_local_cache": True,
+                }
+            else:
+                # 本地优先：尚未完成 Eagle 入库的新作品（eagle_item_id 为空）仍要显示在
+                # 已有 Eagle 画廊里；图片直接走本地缓存相对路径（images/crawler/...）。
+                img = to_str(cw.get("image") or "").strip()
+                if not img or img.startswith(("http://", "https://")):
+                    continue
+                w = dict(cw)
+                w["key"] = to_str(cw.get("key")) or ("local_" + to_str(cw.get("work_id") or img))
+                w["storage"] = "local"
+                w["from_local_cache"] = True
+                w["eagle_item_id"] = ""
+                w["title"] = to_str(cw.get("title")).strip() or "本地缓存作品"
+                w["thumb"] = to_str(cw.get("thumb") or img)
             for key in ("album_id", "album_index", "album_count", "is_album",
                         "page_count", "media_index", "assets_count", "hash_id", "project_id"):
                 if cw.get(key) not in (None, ""):
@@ -4246,6 +4269,8 @@ class CrawlerManager:
                 except Exception as exc:  # noqa: BLE001 - 单件失败不影响其他画师，保持 pending 待下次重试
                     traceback.print_exc()
                     self._mark_eagle_retry_error(aid, "%s: %s" % (type(exc).__name__, exc))
+                if self.running():
+                    break
         finally:
             with self._lock:
                 self._eagle_retry_busy = False
@@ -4301,37 +4326,70 @@ class CrawlerManager:
             )
         if not folder_id:
             raise RuntimeError("画师尚未关联 Eagle 文件夹")
+        # 逐件入库、单件失败继续：成功的改成 Eagle 媒体 URL，失败的保留本地缓存等下次重试；
+        # 不再因为一张重复/超时把整批已成功的图送进 Eagle 回收站，也不卡住其余作品。
+        retry_errors = []
         updated = eagle_media_api.upload_crawler_works(
             raw_artist, works, self.cfg.media_dir,
             folder_id=folder_id, base_url=self.public_base_url,
             data_dir=self.cfg.data_dir, timeout=90.0,
+            best_effort=True, errors_out=retry_errors,
         )
+        pending_count = 0
         for work in updated:
-            work["storage"] = "eagle"
-            work.pop("eagle_error", None)
+            if str(work.get("image") or "").startswith(("http://", "https://")):
+                work["storage"] = "eagle"
+                work.pop("eagle_error", None)
+            else:
+                work["storage"] = "local"
+                pending_count += 1
         doc["works"] = updated
-        doc["eagle_pending"] = False
-        doc.pop("eagle_error", None)
+        doc["eagle_pending"] = pending_count > 0
+        if pending_count > 0:
+            detail = retry_errors[0] if retry_errors else "Eagle 尚未完成"
+            message = "已本地缓存：%d 件已入 Eagle，%d 件待补入库（%s）" % (
+                len(updated) - pending_count, pending_count, detail[:180],
+            )
+            doc["eagle_error"] = message[:400]
+        else:
+            doc.pop("eagle_error", None)
         works_path = _crawler_works_path(self.cfg, artist_id)
         if works_path is None:
             raise RuntimeError("无法定位本地缓存作品文件")
-        atomic_write_json(works_path, doc)
         with self._lock:
+            # 如果用户已启动新一轮抓取，放弃旧结果的回写（Eagle 已上传的条目会在下次
+            # 重试时按 URL/指纹复用）；避免旧 works 文档覆盖正在进行的新抓取。
+            if self._state.get("running"):
+                return False
+            atomic_write_json(works_path, doc)
             entry = (self._state.get("results") or {}).get(artist_id)
             if not isinstance(entry, dict):
                 entry = {}
                 self._state.setdefault("results", {})[artist_id] = entry
-            entry.update({
-                "status": "ok",
-                "count": len(updated),
-                "message": "Eagle 补入库成功：%d 件作品" % len(updated),
-                "updated_at": now_text,
-            })
-            entry.pop("eagle_pending", None)
-            entry.pop("eagle_error", None)
-            entry.pop("eagle_last_retry", None)
+            if pending_count > 0:
+                entry.update({
+                    "status": "ok",
+                    "count": len(updated),
+                    "message": message,
+                    "updated_at": now_text,
+                    "eagle_pending": True,
+                    "eagle_error": message[:300],
+                    "eagle_last_retry": now_text,
+                })
+                entry.pop("eagle_deferred", None)
+            else:
+                entry.update({
+                    "status": "ok",
+                    "count": len(updated),
+                    "message": "Eagle 补入库成功：%d 件作品" % len(updated),
+                    "updated_at": now_text,
+                })
+                entry.pop("eagle_pending", None)
+                entry.pop("eagle_error", None)
+                entry.pop("eagle_last_retry", None)
+                entry.pop("eagle_deferred", None)
             self._save_locked()
-        return True
+        return pending_count == 0
 
     def _eagle_info_locked(self):
         try:
@@ -4412,8 +4470,9 @@ class CrawlerManager:
     def _claim_locked(self, artist_ids, trigger, sync_eagle, only_platform=None, incremental=True):
         if self._state.get("running"):
             raise ApiError(409, "crawler_busy", "爬虫任务正在进行中，请等待当前任务结束。")
-        if getattr(self, "_eagle_retry_busy", False):
-            raise ApiError(409, "crawler_busy", "正在重试 Eagle 补入库，请稍候再开始抓取。")
+        # 注意：Eagle 本地缓存补入库（_eagle_retry_busy）不再阻止新的抓取。
+        # 补入库是后台尽力而为的任务；若用户此时启动更新，抓取立即开始，
+        # 补入库线程在写入 works 前检测到 running 会放弃回写，避免覆盖新结果。
         if not artist_ids:
             raise ApiError(400, "no_artists", "爬虫列表为空，请先把画师加入爬虫列表。")
         self._state.update({
@@ -4555,6 +4614,11 @@ class CrawlerManager:
                                 "eagle_base_url": self.public_base_url,
                                 "eagle_data_dir": str(self.cfg.data_dir),
                             })
+                            # 本地优先：抓取线程只负责下载并落本地缓存；Eagle 入库由
+                            # 后台队列集中处理，不再让 100+ 张图串行等 Eagle 导致
+                            # 进度条卡在 120/120 或失败时整批回滚进回收站。
+                            if "eagle_deferred" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+                                crawl_kwargs["eagle_deferred"] = True
                         if "cancel_event" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
                             crawl_kwargs["cancel_event"] = self._cancel_event
                         if "incremental" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
@@ -4597,6 +4661,9 @@ class CrawlerManager:
                         selected_count = to_int(source_info.get("count"), 0) if isinstance(source_info, dict) else 0
                     eagle_pending = bool(result.get("eagle_pending"))
                     eagle_error = to_str(result.get("eagle_error"))
+                    eagle_deferred = bool(result.get("eagle_deferred"))
+                    if eagle_deferred:
+                        eagle_pending = True
                     incremental_result = bool(result.get("incremental", False))
                     new_count = to_int(result.get("new_count"), selected_count if incremental_result else count)
                     total_count = to_int(result.get("total_count"), count)
@@ -4677,7 +4744,16 @@ class CrawlerManager:
                     if eagle_pending and count > 0:
                         # 本地缓存已落盘并可查看，Eagle 入库失败只作为延迟任务，不把抓取标成失败。
                         added_for_msg = new_count if incremental_result else max(selected_count, count)
-                        if only_platform:
+                        if eagle_deferred:
+                            if only_platform:
+                                message = "已本地缓存：%s 新增/更新 %d 件，共 %d 件；Eagle 正在后台入库" % (
+                                    platform_label, added_for_msg, count,
+                                )
+                            else:
+                                message = "已本地缓存：新增 %d 件，共 %d 件作品；Eagle 正在后台入库" % (
+                                    added_for_msg, count,
+                                )
+                        elif only_platform:
                             message = "已本地缓存：%s 新增/更新 %d 件，共 %d 件；%s（将自动重试入库）" % (
                                 platform_label, added_for_msg, count,
                                 eagle_error or "Eagle 入库失败",
@@ -4689,7 +4765,10 @@ class CrawlerManager:
                     entry = {"status": status, "count": count, "message": message, "updated_at": now_text}
                     if eagle_pending and count > 0:
                         entry["eagle_pending"] = True
-                        entry["eagle_error"] = eagle_error[:300]
+                        if eagle_error:
+                            entry["eagle_error"] = eagle_error[:300]
+                        if eagle_deferred:
+                            entry["eagle_deferred"] = True
                     if status in ("ok", "empty"):
                         any_completed = True
                         try:
@@ -4739,6 +4818,11 @@ class CrawlerManager:
                 self._save_locked()
             if cancelled:
                 eagle_info = {"triggered": False, "message": "抓取任务已取消，未触发 Eagle 同步。"}
+            elif sync_eagle and any_completed and eagle_pending:
+                eagle_info = {
+                    "triggered": False,
+                    "message": "本地缓存已保存，Eagle 正在后台入库；入库完成后再进行同步检查。",
+                }
             elif sync_eagle and any_completed:
                 try:
                     self.eagle.start(trigger="crawler")

@@ -470,6 +470,7 @@ class MainWindow(QMainWindow):
                     self._hub_latest_expiry = time.monotonic() + self._progress_hold
                     self._schedule_progress_expiry()
             self._refresh_floating_progress()
+            self._adjust_crawler_poll_interval()
         except Exception:
             traceback.print_exc()
 
@@ -487,12 +488,34 @@ class MainWindow(QMainWindow):
         def ok(payload):
             self._crawler_poll_busy = False
             self._on_crawler_status(payload)
+            self._adjust_crawler_poll_interval(payload)
 
         def err(_exc):
             self._crawler_poll_busy = False
             # 状态轮询失败不打扰用户（断线提示由顶栏状态胶囊负责）；保留上一次已知进度。
 
         self.run_async(work, ok, err, owner=self)
+
+    def _adjust_crawler_poll_interval(self, payload=None) -> None:
+        """空闲时降低 /api/crawler/status 轮询频率，抓取/Eagle 进行中恢复 1 秒。"""
+        try:
+            snapshot = payload if isinstance(payload, dict) else (
+                self._crawler_snapshot if isinstance(self._crawler_snapshot, dict) else {}
+            )
+            active = bool(snapshot.get("running"))
+            eagle = snapshot.get("eagle") if isinstance(snapshot.get("eagle"), dict) else {}
+            if eagle.get("running"):
+                active = True
+            if self._crawler_done is not None or self._hub_latest is not None:
+                active = True
+            hub = self._hub_snapshot if isinstance(self._hub_snapshot, dict) else {}
+            if hub.get("tasks"):
+                active = True
+            interval = 1000 if active else 5000
+            if self._progress_timer.interval() != interval:
+                self._progress_timer.setInterval(interval)
+        except Exception:
+            traceback.print_exc()
 
     def _on_crawler_status(self, payload) -> None:
         if self._progress_shutdown or not isinstance(payload, dict):
@@ -560,6 +583,7 @@ class MainWindow(QMainWindow):
                 self._crawler_done = None
             self._schedule_progress_expiry()
             self._refresh_floating_progress()
+            self._adjust_crawler_poll_interval()
         except Exception:
             traceback.print_exc()
 

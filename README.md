@@ -814,3 +814,31 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
   - `tools/test_bridge_idle.py`（真实 Chromium 加载真实扩展 + 隔离本地 stub，不碰真实 8788）：**13 PASS / 0 FAIL**——开关默认开、已连接、提示含「空闲每 8 秒」；空闲 13s 轮询 1 次、心跳 0 次；关闭后 6s 内 0 个 bridge 请求；重开后恢复连接且轮询恢复；无 JS 异常。
   - 语法：`chrome --headless --dump-dom` 所用 Chromium 的 JS parser 校验 `bridge.js`/`popup_bridge.js` 通过；扩展 1.2.0 重载后桥保持 connected。
 - **使用**：扩展弹窗顶部开关可随时暂停采集桥；空闲时每 8 秒最多一次轻量轮询、每 25 秒一次心跳，不再有固定 2 秒轮询。
+
+### 14.11 2026-12-20 19:16–19:40 本地优先 + Eagle 后台集中入库（修复「卡住后图片进回收站」）
+
+- **用户反馈**（19:16）：Pixiv 抓到 120/120 后同步 Eagle 长时间卡住；遇到重复文件时，已放进去的图被直接送进 Eagle 回收站。要求先把图存本地，再集中传到 Eagle。
+- **根因**：`eagle_media.upload_crawler_works` 旧实现逐张等待 `.info` 落盘，任一张失败/超时/重复就会 `except` 整批回收本轮已新增的条目（`isDeleted=true` → 回收站），既慢又会导致图消失；且抓取必须等 Eagle 上传完才结束。
+- **新流程**：
+  1. **抓取永远先完成本地落盘**：`crawl_artist(..., eagle_deferred=True)` 直接把本次作品写入 `data/images/crawler/<artist>/` 与 `data/crawler/works/<artist>.json`（`storage=local`、无 `eagle_item_id`），立即返回进度完成；结果带 `eagle_pending/eagle_deferred`。
+  2. **Eagle 后台逐件入库**：服务端在抓取完成后启动 `eagle_retry` 工作线程，调用 `upload_crawler_works(..., best_effort=True)`；成功的作品改为 Eagle 媒体 URL 并写回 works，失败的保留本地路径，不阻塞其余作品。
+  3. **不再回滚已成功条目**：删除了整批 `_recycle_broken_item` 回滚；严格模式下失败只抛异常，已成功入 Eagle 的条目保留。失败条目通过重试逐件补入库；相册中尚未入 Eagle 的本地作品仍可见。
+  4. **详情页本地兜底**：`annotate_eagle_gallery` 会把 `eagle_item_id` 为空的本地待入库作品合并进 Eagle 画廊；对 Eagle 文件夹索引漏掉但磁盘 `.info` 可读的作品（如「120 件只列出 117 件」）也自动补回。
+- **配置/行为**：真实抓取默认 `eagle_deferred=True`；后台重试由调度器自动推进（同一画师失败后约 20–60 秒重试，直到成功或用户取消）。抓取完成后如果 Eagle 正在补入库，不再同时触发 `eagle_sync`，避免与后台入库争抢。
+- **回归**：`tools/test_local_first.py`（5 个用例）覆盖：deferred 不调用 Eagle、单件失败不回收且继续、严格模式不回收、画廊合并本地待入库/Eagle 索引缺失项、部分成功保留 pending。全部通过；`test_eagle_media.py` 7/7、`test_chrome_bridge.py` 8/8、`test_crawl_policy_links.py` 14/14 通过。
+- **已知边界**：Eagle 文件夹索引漏项（磁盘 metadata 有、`item/list` 不返回）仍属 Eagle 自身索引行为，本程序在详情页按磁盘媒体兜底显示，不改写用户 Eagle 库；用户手动在 Eagle 中删除/清空重复项后，已不存在的条目仍以本地缓存兜底显示。
+
+### 14.12 2026-12-20 20:00–20:15 修复「Pixiv 触发重试后卡在正在抓取中」+ 空闲轮询降频
+
+- **用户反馈**：Pixiv 一旦触发 Eagle 补入库重试，软件就卡显示「正在抓取中」。
+- **根因**：
+  1. 后端 `CrawlerManager._claim_locked` 在 `_eagle_retry_busy` 时返回 409「正在重试 Eagle 补入库」；详情对话框两处启动失败分支把所有 409 都当成「本画师已在抓取」，把 `_crawler_running` 设为 `True` 并轮询，但服务端其实没有这位画师的抓取任务，于是永久显示「正在抓取中」。
+  2. 旧后端在补入库线程里写回 `works`/state 时未与新一轮抓取互斥，理论上可能用旧结果覆盖新抓取。
+  3. Qt 主界面 `_progress_timer` 固定 1 秒调 `/api/crawler/status`，空闲也不停（与采集桥空闲优化是两处独立来源）。
+- **修复**：
+  - `app/server.py`：`_claim_locked` 不再因 `_eagle_retry_busy` 拒绝新抓取（补入库让路）；`_retry_one_eagle` 在锁内先检查 `running` 再写回，旧补入库不会覆盖新抓取；`_eagle_retry_worker` 发现正在抓取时提前退出。
+  - `qt_app/widgets/artist_dialog.py`：启动抓取的 409 分支改为 `_crawler_running=False` + 只展示真实错误，不再伪装运行中。
+  - `qt_app/shell.py`：新增 `_adjust_crawler_poll_interval`——有抓取/补入库/进度任务时 1 秒，空闲时 5 秒；在状态回调、任务变化与完成条过期时动态调整。
+  - 顺手修复 `_apply_eagle_follow` 设置跟随标志后未重绘进度文本，导致抓取完成瞬间「Eagle 同步中」文字不显示的旧问题（函数末尾统一 `_render_crawler_notice()`）。
+- **验证**：`test_local_first.py` 5/5、`test_qt_detail_ui_fixes.py` 556/0、`test_qt_artist_dialog_progress.py` 263/0；重启后端（PID 33016）后真实增量抓取 Pixiv_10710834 5 秒完成（0 新作、107 件保留）；重启 Qt（PID 33496→4512，复用后端 33016）后抓取运行期间 1 秒轮询、空闲时 5 秒（20:14:39/45/49/54；20:20 用户抓取期间按设计保持 1 秒）。
+- **操作提示**：扩展的空闲优化需要用户在 `chrome://extensions` 重载一次扩展后生效（重载前仍是旧版 8 秒心跳）；Qt 侧已重启完毕。

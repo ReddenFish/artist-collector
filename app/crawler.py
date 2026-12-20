@@ -4508,6 +4508,7 @@ def crawl_artist(
     use_chrome_bridge: Optional[bool] = None,
     cancel_event: Optional[Any] = None,
     incremental: bool = False,
+    eagle_deferred: bool = False,
 ) -> dict[str, Any]:
     """抓取各来源并合并，下载图片、原子写盘。
 
@@ -4802,7 +4803,15 @@ def crawl_artist(
     upload_works = [work for work in final_works if id(work) in upload_ids]
     eagle_pending_error = ""
     eagle_upload_ok = False
-    if eagle_upload and upload_works:
+    eagle_deferred_active = bool(eagle_upload and upload_works and eagle_deferred)
+    if eagle_deferred_active:
+        # 本地优先：先把图片完整保存在本地缓存并写盘，立即返回；Eagle 入库交给后端
+        # 后台队列集中处理（单件慢/重复/超时都不阻塞抓取，失败也不回收已成功的图）。
+        for work in upload_works:
+            work["storage"] = "local"
+            work["eagle_item_id"] = ""
+        reporter.emit("save", 0, 1, "已保存本地缓存（新增 %d 件），Eagle 将后台入库…" % len(upload_works))
+    elif eagle_upload and upload_works:
         try:
             try:
                 import eagle_media as _eagle_media
@@ -4839,7 +4848,10 @@ def crawl_artist(
             reporter.emit("save", 0, 1, "Eagle 暂不可用，先保存本地缓存（新增 %d 件）…" % len(upload_works))
 
     result = build_result(final_works, top_errors, top_notes)
-    if eagle_pending_error:
+    if eagle_deferred_active:
+        result["eagle_pending"] = True
+        result["eagle_deferred"] = True
+    elif eagle_pending_error:
         result["eagle_pending"] = True
         result["eagle_error"] = eagle_pending_error
     elif eagle_upload_ok:
@@ -4869,7 +4881,15 @@ def crawl_artist(
             pass
         reporter.emit("save", 1, 1, cleanup_message)
 
-    if eagle_pending_error:
+    if eagle_deferred_active:
+        if incremental_active:
+            new_total = sum(new_counts.values())
+            message = "已保存本地缓存：新增 %d 件，当前共 %d 件作品（Eagle 后台入库中）" % (
+                new_total, len(final_works),
+            )
+        else:
+            message = "已保存本地缓存：%d 件作品（Eagle 后台入库中）" % len(final_works)
+    elif eagle_pending_error:
         message = "已保存本地缓存：%d 件作品（%s，稍后自动重试入库）" % (
             len(final_works), eagle_pending_error,
         )

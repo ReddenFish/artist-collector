@@ -4787,8 +4787,9 @@ class ArtistDetailDialog(QDialog):
             self._end_busy(key)
             msg = _error_text(exc)
             if isinstance(exc, ApiError) and (exc.code == "crawler_busy" or exc.status == 409):
-                self._crawler_running = True
-                self._reset_crawl_tracking()
+                # 409 表示本次请求被拒绝、任务并未启动：不能把本画师伪装成“正在抓取”，
+                # 否则后台补入库/其他任务占用期间会一直显示进行中。只展示真实错误文案。
+                self._crawler_running = False
                 self._sync_poll_timer()
             self._set_crawler_notice("保存/抓取失败：" + msg, "error")
             self._notify("保存/抓取失败：" + msg, "error", 5600)
@@ -4870,8 +4871,8 @@ class ArtistDetailDialog(QDialog):
             self._end_busy("targets")
             msg = _error_text(exc)
             if isinstance(exc, ApiError) and (exc.code == "crawler_busy" or exc.status == 409):
-                self._crawler_running = True
-                self._reset_crawl_tracking()
+                # 同上：409 表示未启动，保持非运行状态并显示服务端说明。
+                self._crawler_running = False
                 self._sync_poll_timer()
             self._set_crawler_notice("保存/抓取失败：" + msg, "error")
             self._notify("保存/抓取失败：" + msg, "error", 5600)
@@ -4924,6 +4925,8 @@ class ArtistDetailDialog(QDialog):
             if eagle_triggered:
                 self._eagle_grace = False
                 self._notify("Eagle 同步已结束，请在 Eagle 同步面板查看结果。", "info", 3600)
+        # 跟随状态可能刚变化；立即刷新「Eagle 同步中」进度文本，避免完成瞬间被隐藏。
+        self._render_crawler_notice()
 
     def _poll_crawler(self) -> None:
         if self._closed or self._poll_inflight:

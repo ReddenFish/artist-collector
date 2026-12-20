@@ -816,6 +816,8 @@ def upload_crawler_works(
     base_url: str,
     data_dir: Any = None,
     timeout: float = 60.0,
+    best_effort: bool = False,
+    errors_out: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """上传本次抓取的本地图片到 Eagle，把 work 改写为 Eagle 绝对媒体 URL。
 
@@ -824,8 +826,11 @@ def upload_crawler_works(
     - 目标文件夹内已有同作品页面 URL 且媒体正常的条目（如 Eagle 原生旧条目）：复用该条目，
       不再新建重复副本；
     - 同 id 条目是 live 空壳（.info 缺失）或回收站残留：回收/清理残留目录后重新入库；
-    - 每件都等 .info 真正落盘；任一件失败时回滚本轮新增条目（回收+清残留），
-      并保留保护名单让并发同步不误删；随后把异常抛给调用方（保留旧 works）。
+    - 每件都等 .info 真正落盘；任一件失败时**不再把本轮已成功加入的图送进 Eagle 回收站**
+      （旧行为会导致「卡住后整批图进回收站」且下次重建容易重复），而是保留已成功的条目，
+      由调用方决定是否继续/稍后重试。
+    - best_effort=True 时单件失败只记录到 errors_out 并保留该 work 的本地缓存，继续处理
+      其余作品；默认 False 时遇到失败抛异常（已成功的条目仍保留，不回收）。
     """
     if not str(folder_id or "").strip():
         raise EagleMediaError(400, "eagle_folder_missing", "该画师尚未关联 Eagle 文件夹（eagle_folder_id）；爬虫图片不再保存到本地，请先关联 Eagle 文件夹。")
@@ -890,11 +895,11 @@ def upload_crawler_works(
                 continue
             by_fingerprint.setdefault(digest, item)
 
-    added_ids: List[str] = []
     uploads = 0
     out: List[Dict[str, Any]] = []
-    try:
-        for work in work_list:
+    local_errors: List[str] = []
+    for work in work_list:
+        try:
             existing_id = str(work.get("eagle_item_id") or "").strip()
             current_image = str(work.get("image") or "")
             if existing_id and current_image.startswith(("http://", "https://")):
@@ -950,8 +955,6 @@ def upload_crawler_works(
             item_id = result["item_id"]
             if not item_id:
                 raise EagleMediaError(503, "eagle_unavailable", "Eagle 新增条目未返回有效 id。")
-            if not result.get("reused"):
-                added_ids.append(item_id)
             updated = dict(work)
             updated["eagle_item_id"] = item_id
             updated["image"] = media_url(item_id, "original", base_url)
@@ -966,11 +969,17 @@ def upload_crawler_works(
                     by_fingerprint.setdefault(_sha256_file(path), {"id": item_id})
             except OSError:
                 pass
-    except Exception:
-        # 回滚本轮新增条目：回收空壳/半成品并清掉残留 .info，避免下次抓取 EEXIST 或同步误留孤儿。
-        for aid in added_ids:
-            _recycle_broken_item(aid, data_dir)
-        raise
+        except Exception as exc:  # noqa: BLE001 - 单件失败保留已成功条目与本地缓存
+            msg = "Eagle 入库失败（%s）：%s" % (
+                str(work.get("title") or work.get("key") or "?")[:40], exc,
+            )
+            local_errors.append(msg)
+            if errors_out is not None:
+                errors_out.append(msg)
+            if best_effort:
+                out.append(work)
+                continue
+            raise
     return out
 
 
