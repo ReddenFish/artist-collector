@@ -1,6 +1,6 @@
 # 画师收集器 · 本地画师档案库（Qt 原生桌面版）
 
-> **2026-12-20 04:30 更新（最新）**：Chrome 登录态采集已实测可用（X 关注预览 6 图、DMFSXQ 13 件、BORI DONGJA 19 件；Pixiv 增量 0 下载）；新增**本地缓存 + Eagle 自动补入库**、**增量更新（只抓上次之后的新作品）**、**定时同步后自动增量抓取**与 **Eagle 全库幂等/自愈**。详见文末 **§14**；§13.5 的“尚未验证”为 01:00 时点记录。
+> **2026-12-20 14:45 更新（最新）**：Chrome 登录态采集已实测可用（X 关注预览 6 图、DMFSXQ 13 件、BORI DONGJA 19 件；Pixiv 增量 0 下载）；新增**本地缓存 + Eagle 自动补入库**、**增量更新（只抓上次之后的新作品）**、**定时同步后自动增量抓取**与 **Eagle 全库幂等/自愈**。14:10–14:45 修复 Chrome 桥大结果回传 413、Eagle `item/get` 单复数与 Pixiv 多页映射折叠，Novelance 86 件已本地缓存并自动补入库成功。详见文末 **§14**（含 §14.6）；§13.5 的“尚未验证”为 01:00 时点记录。
 
 > **Round 31 收尾终版（2026-12-19 23:12 更新；独立 QA 报告沿用 round31 编号，22:35 后新增项以 Round 32 记）**：本轮在 Round 31 基础上完成收尾：**首页封面改为按自然宽高比的瀑布流**（`MOSAIC_MAX_ROWS=3`；尺寸缺失/旧数据回退六格；不再把“最多 6 格”当默认版式）、**收藏夹分隔条可拖动拉伸**（默认 252px、220–420px、≤页宽 35%，双击复位，`artists/railWidth` 记忆）、**收藏夹目录颜色最终落盘**（目录右键指定/清除、行着色，`folder.color` GET/PATCH；画师卡颜色入口/色条已移除）、**详情中栏优先直读 Eagle 画廊**（`eagle_works`，相册按 `(source, album_id)` 折叠、来源切换、缺省回退爬虫作品/代表作）+ **大师评级 `is_master` 标记与筛选**、**960 抓取时自动展开底部并保留上浮进度条**、**爬虫默认直传 Eagle**（先关联 Eagle 文件夹；不落本地镜像，失败保留旧作品）、**全站爬虫共享 2.0s 最小间隔/串行**、**X 资料关联链接只读聚合（`linked_accounts`，不自动合并/抓取其他平台）**、**代表作预览体积压缩**（3281 文件，3225 压缩/56 跳过，8.93GB→1.82GB，-79.68%）。**验收**：QA 独立终版矩阵 **586 PASS / 0 FAIL**（A/B 76、D 192、E 50、G 112、H 49；Round 32 后端 20、Eagle 只读 12、大师 UI 16、拼图 59；22:59 前最后复跑，三处中途失败均已修复，无未解决 P0/P1、1 条 P3 观察）；独立报告 `data/logs/qa_round31.md`（23:03:36 落盘，22,652 B，sha256 `176a0ecda48ad4303f934b7513ebe5bbef689fe4d995830af0d97947fe2bf277`），证据 28 文件在 `app/screenshots/qt/round31-qa/`；`docs/qt-requirements-audit.md` 17:35:46 旧版仍是 Round 28 历史，未同步本轮。 QA 最终报告见 `data/logs/qa_round31.md`、§10“Round 31 收尾终版测试”与 [`docs/qt-verification.md`](docs/qt-verification.md) §15；QA 报告不改。**真实边界**：本轮真实 Eagle 唯一写入是 Lead 22:11 前在真实界面为「可乐米mi」绑定 Eagle 文件夹，属用户主动操作；真实只读 8788 全程未由 docs-qa 写入，真实目录颜色 PATCH/收藏夹删除/重新抓取/外部抓取/登录/同步未由 docs-qa 执行。22:41 起用户转来 Pixiv 过度访问提醒后停止真实 Pixiv 抓取；未再由 QA/Lead 发起真实 Pixiv 抓取。
 >
@@ -749,3 +749,11 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 - Pixiv 仍受账号风控约束：曾收到过度访问警告，继续低频使用；遇 429/验证码会停止本轮而非硬刷。
 - 增量以「已保存作品的最大日期」为界；若用户手工删除旧作品文件或更换抓取目标账号，建议先全量重建一次（`incremental:false`）。
 - 仍需用户保持 Chrome 已登录；扩展文件更新后需在 `chrome://extensions` 点一次重新加载。
+
+### 14.6 2026-12-20 14:10–14:45 修复记录（Pixiv 大结果回传、Eagle 幂等与多页映射）
+
+- **Pixiv「无法抓取」根因（已修）**：用户 13:53 反馈 Novelance（Pixiv 10710834）长时间停在「Chrome 登录态采集」。实际扩展约 40 秒已采回 107 件，但 `POST /api/chrome-bridge/result` 被后端通用 64 KB 请求体上限拒绝（HTTP 413），扩展只回传一次便静默失败，后端只好等满 300 秒超时。修复：`/api/chrome-bridge/result` 单独允许 16 MB（`CHROME_BRIDGE_RESULT_MAX_BODY_BYTES`）；`extension/bridge.js` 结果回传失败按 0.8s/1.6s 重试；扩展随后重新加载。用户端已恢复，Pixiv 登录态正常、不是账号被封。
+- **Eagle `item/get` 单复数问题**：实测 `/api/v2/item/get` 传 `{"ids": [...]}` 对较长的 `full_...` 条目返回空数组，导致程序误判条目不存在并误删健康 `.info` 后重建，引发重复提示/超时。修复：`app/eagle_media.py:_get_eagle_item_checked` 改用 `{"id": "<id>"}`，并仅在确认条目已回收或不存在时删除本地媒体。
+- **Pixiv 多页映射折叠**：`upload_crawler_works` 先按作品页 URL 预匹配，Pixiv 多页共用 `/artworks/<id>` URL，导致 86 件只映射到 51 个 Eagle 条目。修复：先检查每页自己的确定性 id 是否健康；不健康时按文件 SHA-256 指纹匹配，最后才允许非 `_pN` 作品按 URL 复用（`_url_reuse_allowed`）；本轮新增条目同步写入指纹索引。已把 Novelance 的 86 件重置为本地缓存并用修复代码重跑：**86 件 → 85 个唯一 Eagle 条目**（`pixiv_57608263_p9` 与 `p0` 内容完全相同，按指纹复用 `p0`），全部媒体文件可读；Eagle 文件夹 130 件全部媒体可读（含历史旧条目）。
+- **复验**：`test_chrome_bridge.py` 8/8、`test_browser_collect_fixture.py` 18/18（276 断言）、`test_eagle_media.py` 7/7、`test_scheduler_auto_crawl.py` 29/0；真实链路：Novelance 86 件本地缓存后自动补入库成功（`Eagle 补入库成功：86 件作品`）；DMFSXQ 13 件、BORI DONGJA 19 件、可乐米mi 154 件增量均保留正常；Chrome 桥保持连接。
+- **仍需注意**：Eagle 画廊可能保留历史遗留的重复旧条目（如早期 KPUV 旧条目），本版不自动删除用户既有 Eagle 素材；X 多图/视频、其他平台真实登录 E2E 仍未覆盖。

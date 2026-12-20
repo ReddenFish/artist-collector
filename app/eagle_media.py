@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import mimetypes
 import os
 import re
@@ -410,7 +411,7 @@ def add_local_work_to_eagle(
         # 1b) 全库去重：Eagle 会在任意文件夹/未分类里按 URL/图片识别重复并弹窗阻塞。
         #     先按作品 URL 查询整库；命中健康旧条目时复用它，并把目标文件夹并入 folders。
         work_url = str(wanted.get("website") or work.get("url") or work.get("website") or "").strip()
-        if work_url:
+        if work_url and _url_reuse_allowed(work):
             for found in find_eagle_items_by_url(work_url, timeout=6.0):
                 found_id = str(found.get("id") or "").strip()
                 if not found_id or found_id == target_id:
@@ -599,6 +600,18 @@ def _canonical_work_url(work_or_url: Any) -> str:
     return host + path
 
 
+def _url_reuse_allowed(work: Any) -> bool:
+    """只有作品页 URL 唯一对应单件作品时才允许按 URL 复用。
+
+    Pixiv / ArtStation 多页作品的每一页 key 以 ``_pN`` 结尾、共用同一个作品页 URL；
+    若按 URL 复用会把 p1/p2… 全部指向 p0 的 Eagle 条目，造成丢页。
+    """
+    if not isinstance(work, dict):
+        return True
+    key = str(work.get("key") or work.get("work_id") or "").strip()
+    return re.search(r"_p\d+$", key) is None
+
+
 def find_eagle_items_by_url(url: Any, *, timeout: float = 8.0, limit: int = 20) -> List[Dict[str, Any]]:
     """按作品页面 URL 在整个 Eagle 库中查找已有条目（不限于目标文件夹）。
 
@@ -663,6 +676,14 @@ def _item_has_media(item_id: str, data_dir: Any = None, library: Any = None) -> 
         return False
 
 
+def _sha256_file(path: Any) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _get_eagle_item_any(item_id: str, *, timeout: float = 8.0) -> Optional[Dict[str, Any]]:
     """读取 Eagle 条目（含回收站）；不存在/读取失败返回 None。"""
     item, _ok = _get_eagle_item_checked(item_id, timeout=timeout)
@@ -674,7 +695,9 @@ def _get_eagle_item_checked(item_id: str, *, timeout: float = 8.0) -> tuple:
     try:
         data = _eagle_request_json(
             "POST", "/api/v2/item/get",
-            {"ids": [str(item_id)], "fields": ["id", "isDeleted", "folders", "url", "website", "name"]},
+            # 注意：Eagle v2 的 item/get 用单数 ``id``；传 ``ids: [长id]`` 时
+            # 对 full_... 这类超长 id 会返回空数据，导致误判「DB 无条目」。
+            {"id": str(item_id)},
             timeout=timeout,
         )
     except EagleMediaError:
@@ -788,6 +811,38 @@ def upload_crawler_works(
         if url_key and _item_has_media(iid, data_dir=data_dir, library=library):
             by_url.setdefault(url_key, item)
 
+    # 有些 Eagle 历史条目没有 URL（例如早期导入的 10710834_Novelance_87581252_p0_夜），
+    # Eagle 仍会按图片内容判定重复并弹「重复添加提示」阻塞入库。这里按本地缓存文件
+    # 与文件夹内健康条目的 (size, SHA-256) 再做一次内容级去重，命中即复用旧条目。
+    local_sizes: Dict[int, List[Tuple[Tuple[str, str], Dict[str, Any]]]] = {}
+    for work in work_list:
+        p = local_work_path(work, media_dir)
+        if p is None or not p.is_file():
+            continue
+        try:
+            sz = p.stat().st_size
+        except OSError:
+            continue
+        local_sizes.setdefault(sz, []).append(((_canonical_work_url(work), str(work.get("key") or "")), work))
+    by_fingerprint: Dict[str, Dict[str, Any]] = {}
+    if local_sizes:
+        for item in folder_items:
+            iid = str(item.get("id") or "").strip()
+            if not iid or item.get("isDeleted"):
+                continue
+            try:
+                mf = resolve_media_file(iid, "original", data_dir=data_dir, library=library)
+                sz = mf.path.stat().st_size
+            except (EagleMediaError, OSError):
+                continue
+            if sz not in local_sizes:
+                continue
+            try:
+                digest = _sha256_file(mf.path)
+            except OSError:
+                continue
+            by_fingerprint.setdefault(digest, item)
+
     added_ids: List[str] = []
     uploads = 0
     out: List[Dict[str, Any]] = []
@@ -801,7 +856,26 @@ def upload_crawler_works(
                     continue
 
             url_key = _canonical_work_url(work)
-            matched = by_url.get(url_key) if url_key else None
+            # 先检查该作品的确定性 id 是否已健康；健康则交给 add_local_work_to_eagle
+            # 直接复用。Pixiv/ArtStation 多页作品共用作品页 URL，绝不能按 URL 预匹配，
+            # 否则 p1/p2… 会被折叠到 p0 的 Eggle 条目上（丢页）。
+            try:
+                target_id_pre = str(es.build_item(artist, work, folder_id=folder_id).get("id") or "")
+            except Exception:
+                target_id_pre = ""
+            same_id_ready = bool(target_id_pre) and _item_has_media(
+                target_id_pre, data_dir=data_dir, library=library,
+            )
+            matched = None
+            if not same_id_ready:
+                local_path = local_work_path(work, media_dir)
+                if local_path is not None and local_path.is_file():
+                    try:
+                        matched = by_fingerprint.get(_sha256_file(local_path))
+                    except OSError:
+                        matched = None
+                if matched is None and _url_reuse_allowed(work):
+                    matched = by_url.get(url_key) if url_key else None
             if matched is not None and str(matched.get("id") or "") != existing_id:
                 # 已有同作品的健康条目：复用它（例如 Eagle 里原本就存在的旧条目），避免重复弹窗。
                 reused_id = str(matched.get("id"))
@@ -840,6 +914,11 @@ def upload_crawler_works(
             uploads += 1
             if url_key:
                 by_url.setdefault(url_key, {"id": item_id, "url": url_key})
+            try:
+                if path is not None and path.is_file():
+                    by_fingerprint.setdefault(_sha256_file(path), {"id": item_id})
+            except OSError:
+                pass
     except Exception:
         # 回滚本轮新增条目：回收空壳/半成品并清掉残留 .info，避免下次抓取 EEXIST 或同步误留孤儿。
         for aid in added_ids:

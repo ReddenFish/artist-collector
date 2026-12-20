@@ -133,6 +133,9 @@ MAX_BODY_BYTES = 64 * 1024
 _MEDIA_REPAIR_LOCK = threading.Lock()
 # 关注列表一次可采集最多 5000 条（每条约 1-2KB），collect 单独放宽请求体上限；其它接口仍为 64KB。
 FOLLOWING_COLLECT_MAX_BODY_BYTES = 4 * 1024 * 1024
+# Chrome 登录态采集桥回传作品列表：一个画师最多 120 件作品（含相册分页、原图 URL、标签、作者信息），
+# 107 件 Pixiv 作品的 JSON 已超过 64KB（实测 413）；单独放宽到 16MB，避免大画师结果回传失败。
+CHROME_BRIDGE_RESULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 SYNC_TIMEOUT_SECONDS = 600
 EAGLE_TIMEOUT_SECONDS = 600
 LOG_TAIL_LIMIT = 8000
@@ -4082,6 +4085,12 @@ class CrawlerManager:
                 if self.running():
                     break
                 try:
+                    if self.eagle.public_state().get("running"):
+                        # Eagle 同步进行中：不要并发 add（Eagle 对重复/并发添加会弹窗阻塞）。
+                        break
+                except Exception:
+                    pass
+                try:
                     self._retry_one_eagle(aid)
                 except Exception as exc:  # noqa: BLE001 - 单件失败不影响其他画师，保持 pending 待下次重试
                     traceback.print_exc()
@@ -4933,7 +4942,12 @@ class Scheduler(threading.Thread):
     def tick_once(self):
         # 本地缓存补入库：Eagle 临时不可用/超时后，随定时线程低频重试（非阻塞）。
         try:
-            self.ctx.crawler.kick_eagle_retry()
+            try:
+                eagle_busy = bool(self.ctx.eagle.public_state().get("running"))
+            except Exception:
+                eagle_busy = False
+            if not eagle_busy and not self.ctx.sync.is_running():
+                self.ctx.crawler.kick_eagle_retry()
         except Exception:
             traceback.print_exc()
         settings = self.ctx.settings
@@ -5634,9 +5648,14 @@ class ArtistArchiveHandler(BaseHTTPRequestHandler):
                 if length < 0:
                     self._body_error = ApiError(400, "invalid_content_length", "Content-Length 请求头无效。")
                 elif length > MAX_BODY_BYTES:
-                    # 仅 /api/following/collect 允许大请求体（最多 5000 条关注）；其它接口保持 64KB 上限。
-                    is_collect = urllib.parse.urlsplit(self.path).path == "/api/following/collect"
-                    body_limit = FOLLOWING_COLLECT_MAX_BODY_BYTES if is_collect else MAX_BODY_BYTES
+                    # 仅 /api/following/collect 与 /api/chrome-bridge/result 允许大请求体；其它接口保持 64KB 上限。
+                    request_path = urllib.parse.urlsplit(self.path).path
+                    if request_path == "/api/following/collect":
+                        body_limit = FOLLOWING_COLLECT_MAX_BODY_BYTES
+                    elif request_path == "/api/chrome-bridge/result":
+                        body_limit = CHROME_BRIDGE_RESULT_MAX_BODY_BYTES
+                    else:
+                        body_limit = MAX_BODY_BYTES
                     if length > body_limit:
                         self._body_error = ApiError(413, "payload_too_large", "请求体过大（上限 %d KB）。" % (body_limit // 1024))
                         self.close_connection = True

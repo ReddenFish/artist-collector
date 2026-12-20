@@ -303,12 +303,30 @@ async function bridgePostResult(job, ok, data, error) {
     data: ok ? data : null,
     error: ok ? '' : String(error || 'Chrome 登录态采集失败').slice(0, 500),
   };
-  const response = await bridgeFetch(bridgeBaseUrl() + '/api/chrome-bridge/result', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }, BRIDGE_RESULT_TIMEOUT_MS);
-  if (!response.ok) throw new Error('result HTTP ' + response.status);
+  const payload = JSON.stringify(body);
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let response = null;
+    try {
+      response = await bridgeFetch(bridgeBaseUrl() + '/api/chrome-bridge/result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      }, BRIDGE_RESULT_TIMEOUT_MS);
+    } catch (err) {
+      lastError = err;
+      if (attempt < 2) await new Promise(function (resolve) { setTimeout(resolve, 700 * (attempt + 1)); });
+      continue;
+    }
+    if (response.ok) return;
+    lastError = new Error('result HTTP ' + response.status);
+    // 413 表示后端请求体上限太小，重试也不会成功；5xx/408/429 才重试。
+    if (response.status === 413 || response.status === 400 || response.status < 500 && response.status !== 408 && response.status !== 429) {
+      break;
+    }
+    if (attempt < 2) await new Promise(function (resolve) { setTimeout(resolve, 700 * (attempt + 1)); });
+  }
+  throw lastError || new Error('result HTTP 回传失败');
 }
 
 async function bridgeRunOneJob(job) {
