@@ -1,6 +1,7 @@
 # 画师收集器 · 本地画师档案库（Qt 原生桌面版）
 
-> **2026-12-20 21:19 更新（最新）**：**托盘驻留 + 右键退出 + 卡顿看门狗**。关闭主窗口不再退出，而是隐藏到系统托盘（首次提示一次）；单击/双击托盘图标或右键「显示主窗口」恢复；右键「退出画师收集器」会先关闭窗口再调用本机 `POST /api/app/shutdown` 停掉后端（需确认头 `X-Artist-Collector: shutdown`，普通本机请求返回 403）。`tools/test_qt_tray.py` **13/0**、关闭/恢复/退出探针通过（不会关闭真实后端）。另为“点击前台图片卡死”加**主线程卡顿看门狗**：主线程超过 10 秒无响应会把线程栈写入 `data/logs/qt_hang.log`（`ARTIST_DISABLE_WATCHDOG=1` 可关闭；`ARTIST_DISABLE_TRAY=1` 可退回关窗即退出）。当前版本在 Windows 与 offscreen 探针中点击「Arknights / 雨と露」均正常打开查看器，**尚未复现卡死**；若再遇到请把 `data/logs/qt_hang.log` 发给开发者（或告诉我已出现），即可定位阻塞栈。详见 **§14.12**。当前运行态：Qt PID **49136**（21:16:33 起）、后端 PID **32628**（21:16:35 起，artists 711），实际 PID 随重开变化。  
+> **2026-12-20 21:19 更新**：**托盘驻留 + 右键退出 + 卡顿看门狗**。关闭主窗口不再退出，而是隐藏到系统托盘（首次提示一次）；单击/双击托盘图标或右键「显示主窗口」恢复；右键「退出画师收集器」会先关闭窗口再调用本机 `POST /api/app/shutdown` 停掉后端（需确认头 `X-Artist-Collector: shutdown`，普通本机请求返回 403）。`tools/test_qt_tray.py` **13/0**、关闭/恢复/退出探针通过（不会关闭真实后端）。另为“点击前台图片卡死”加**主线程卡顿看门狗**：主线程超过 10 秒无响应会把线程栈写入 `data/logs/qt_hang.log`（`ARTIST_DISABLE_WATCHDOG=1` 可关闭；`ARTIST_DISABLE_TRAY=1` 可退回关窗即退出）。当前版本在 Windows 与 offscreen 探针中点击「Arknights / 雨と露」均正常打开查看器，**尚未复现卡死**；若再遇到请把 `data/logs/qt_hang.log` 发给开发者（或告诉我已出现），即可定位阻塞栈。详见 **§14.12**。当前运行态：Qt / 后端 PID 随重开变化（以 `/api/health` 为准）。  
+> **2026-12-20 21:58 补充**：Eagle 历史条目里 `>`、`|` 等 Windows 非法字符同样会导致「找不到文件」；已修复 `可乐米mi` 画廊 2 件（`初月 suki ＞w＜~~`、`【约稿展示】捉住｜ ᐕ)⁾⁾`），并扫描 `画师收集器` 根目录 12 个文件夹 / 445 件，其余 0 处名称不符。详见 **§14.14**。  
 > **2026-12-20 19:05 更新（最新）**：**空闲节能与采集桥开关**——扩展 `bridge.js` 原先固定每 8 秒心跳、每 1.2 秒查询一次任务；现在空闲时心跳降到 **25 秒**、Cookie 每 **3 分钟**刷新一次，任务轮询从 **1.5 秒逐步退避到 8 秒**，有任务时立即切回 700ms；扩展弹窗新增「**Chrome 登录态采集桥**」开关，关闭后停止后台心跳/轮询/Cookie 同步并显示「已暂停」，重新打开立即恢复。新增 `tools/test_bridge_idle.py`（真实 Chromium 扩展 + 本地 stub）**13/0**：空闲 13 秒 1 次轮询、关闭后 6 秒 0 请求、重开后立即恢复。**新代码已打包进 `dist/artist-collector-extension-1.2.0.zip`；当前已打开的 Chrome 需在 `chrome://extensions` 对「画师收集器 · 关注采集」点一次刷新图标才会生效**（旧进程仍按 8 秒心跳，未自动重载）；说明见 §13.1/§13.6 与 §14.10。  
 > **2026-12-20 18:13 更新（最新）**：**作品画廊相册堆叠补到 Eagle 画廊**——此前只有“爬虫作品”视图按作品相册折叠，详情默认展示的 Eagle 画廊是平铺的。新增 `annotate_eagle_gallery`：复用爬虫作品的相册字段、合并“Eagle 条目已被清理但本地缓存仍在”的页面、把 Eagle 原生多图项目按作品 URL 归组，并按实际存在的页面数校正徽标（如 Novelance `57608263` 由 10 校正为 9）。真实数据 Novelance：Eagle 画廊 151 项（含 23 张本地缓存页），折叠为 82 张可见卡片、21 个多图相册；Eagle 新媒体 151/151、本地缓存 31/31 均可读；`test_eagle_album_gallery.py` 4/4、`test_album_fields.py` 18/18、`test_qt_eagle_gallery.py` 189/0、`test_qt_detail_ui_fixes.py` 556/0。另修复窄窗（<720px）详情头部两列横向溢出：改为纵向堆叠。后端 PID **1732**、Qt 窗口 pythonw PID **23856**（用户 18:13:59 重新打开，已加载新代码）。详见文末 **§14.9**。  
 > **2026-12-20 17:55 更新（最新）**：**Eagle 画廊“找不到文件”已处理**——新增本地缓存兜底（Eagle 媒体缺失时自动按画师缓存补回）与详情中栏「重新下载缺失图」按钮 / `POST /api/artists/<id>/redownload-missing`（Pixiv 可按页面重新下载原图，其它平台先走本地缓存）。实测真实数据：Novelance 128/128、BORI DONGJA 19/19 媒体均恢复为 HTTP 200；`test_qt_detail_ui_fixes.py` 556/0。当前运行态：后端 PID **12728**、Qt 窗口 PID **41092**（17:52 重启加载按钮）。详见 **§14.8**。  
@@ -867,3 +868,15 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
   - 顺手修复 `_apply_eagle_follow` 设置跟随标志后未重绘进度文本，导致抓取完成瞬间「Eagle 同步中」文字不显示的旧问题（函数末尾统一 `_render_crawler_notice()`）。
 - **验证**：`test_local_first.py` 5/5、`test_qt_detail_ui_fixes.py` 556/0、`test_qt_artist_dialog_progress.py` 263/0；重启后端（PID 33016）后真实增量抓取 Pixiv_10710834 5 秒完成（0 新作、107 件保留）；重启 Qt（PID 33496→4512，复用后端 33016）后抓取运行期间 1 秒轮询、空闲时 5 秒（20:14:39/45/49/54；20:20 用户抓取期间按设计保持 1 秒）。
 - **操作提示**：扩展的空闲优化需要用户在 `chrome://extensions` 重载一次扩展后生效（重载前仍是旧版 8 秒心跳）；Qt 侧已重启完毕。
+
+### 14.14 2026-12-20 21:44–21:59 Eagle 其它标点导致的「找不到文件」（`>`、`|`）与全库扫描
+
+- **用户反馈**：Eagle 画廊检查提示「152 张图片均正常」，但 Eagle 中 `可乐米mi` 仍有 2 件「找不到文件」；询问其它画廊是否也是标点问题。
+- **定位**：`full_bba081b1_pixiv_111774289`（`初月 suki >w<~~ — 可乐米mi`）与 `full_bba081b1_pixiv_116168408`（`【约稿展示】捉住| ᐕ)⁾⁾ — 可乐米mi`）的 `metadata.name` 含半角 `>` / `|`，Eagle 写盘时去掉了这些字符（磁盘为 `初月 suki w~~ …` / `【约稿展示】捉住 …`），界面按 metadata.name 拼路径找不到文件；旧检查只看缩略图是否可读，未核对文件名与 metadata.name，所以漏报。
+- **修复**（`app/eagle_media.py:repair_item_name`、`app/media_redownload.py`、`qt_app/widgets/artist_dialog.py`）：
+  - 通用 `safe_eagle_item_name`：半角 `<>:"/\|?*` → 对应全角 `＜＞：＂／＼｜？＊`，新入库直接使用安全名。
+  - 检查缺失图时先核对每条 `metadata.name` 与磁盘主图/缩略图；不一致则重命名媒体与缩略图、回写 metadata，再调用 Eagle `POST /api/v2/item/update {"id","name"}` 同步进程内缓存（否则 Eagle 仍按旧名拼路径，直到重启；同步失败不阻塞磁盘修复，结果记 `eagle_synced/eagle_error`）。
+  - 已手动/通过接口修复上述 2 件；Eagle `/api/item/thumbnail` 返回路径现在均存在；`POST /api/artists/pixiv_22334948/redownload-missing`：**checked 152 / healthy 152 / failed 0**。
+  - **全库扫描**：`画师收集器` 根（`MXTHW8G7OPUXW`）下 12 个文件夹、445 件 metadata，按名称与磁盘文件比对 **mismatch 0**；其它画廊未发现同类问题。
+  - 新增 `tools/test_eagle_name_repair.py`：**4/4**（修复 `|` 并同步 Eagle、二次运行幂等、缺失条目、API 同步失败仍保留磁盘修复）。
+- **提示**：Eagle 界面若仍显示旧缩略图，按 `Ctrl+R` 或切换文件夹刷新；之前已修好的「半角冒号」两件无需重复处理。**当前运行态**：Qt PID 37176、后端 PID 47320（21:52 重启后已加载新检查逻辑）；实际 PID 随重开变化。

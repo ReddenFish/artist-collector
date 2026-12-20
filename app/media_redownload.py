@@ -109,7 +109,7 @@ def redownload_missing_for_artist(data_dir: Any, artist: Dict[str, Any], *, time
     artist_id = str(artist.get("id") or "").strip()
     folder_id = str(artist.get("eagle_folder_id") or "").strip()
     result: Dict[str, Any] = {"ok": True, "artist_id": artist_id, "checked": 0, "healthy": 0,
-                              "cached": 0, "redownloaded": 0, "failed": []}
+                              "cached": 0, "redownloaded": 0, "renamed": 0, "failed": []}
     if not artist_id or not folder_id or eagle_media_api is None:
         return result
     try:
@@ -135,6 +135,17 @@ def redownload_missing_for_artist(data_dir: Any, artist: Dict[str, Any], *, time
         if not item_id:
             continue
         result["checked"] += 1
+        # 先修「metadata.name 含 Windows 非法字符 → Eagle 按名找不到文件」的历史问题。
+        # 这类条目媒体其实就在 .info 目录里，但 Eagle 界面显示“找不到文件”。
+        try:
+            rep = eagle_media_api.repair_item_name(item_id, data_dir=data_dir)
+            if rep.get("changed"):
+                result["renamed"] += 1
+                result.setdefault("renamed_items", []).append(
+                    {"item_id": item_id, "old_name": rep.get("old_name", ""), "name": rep.get("name", "")}
+                )
+        except Exception:  # noqa: BLE001 - 修复命名失败不阻塞补图
+            pass
         try:
             eagle_media_api.resolve_media_file(item_id, "original", data_dir=data_dir)
             result["healthy"] += 1

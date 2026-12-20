@@ -3894,14 +3894,17 @@ class ArtistDetailDialog(QDialog):
             healthy = int(res.get("healthy") or 0)
             cached = int(res.get("cached") or 0)
             got = int(res.get("redownloaded") or 0)
+            renamed = int(res.get("renamed") or 0)
             failed = res.get("failed") or []
             if res.get("ok") is False:
                 msg = str(res.get("message") or "读取 Eagle 失败")
                 self._notify("补回失败：" + msg, "error", 6000)
-            elif not (cached or got or failed):
+            elif not (cached or got or failed or renamed):
                 self._notify("Eagle 画廊检查完成：%d 张图片均正常。" % checked, "ok", 4000)
             else:
                 parts = []
+                if renamed:
+                    parts.append("修复 %d 张文件名异常（Eagle 刷新后可见）" % renamed)
                 if cached:
                     parts.append("%d 张使用本地缓存恢复" % cached)
                 if got:

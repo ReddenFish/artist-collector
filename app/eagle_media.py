@@ -149,6 +149,102 @@ def _read_metadata(directory: Path) -> Dict[str, Any]:
         return {}
 
 
+def repair_item_name(item_id: str, *, data_dir: Any = None, library: Any = None) -> Dict[str, Any]:
+    """修复历史条目「metadata.name 含 Windows 非法字符，Eagle 按名找不到文件」的问题。
+
+    Eagle 保存媒体时会把 ``: / \\ * ? " < > |`` 去掉/替换成空格，但 ``metadata.json`` 的
+    ``name`` 仍保留原始字符；Eagle 界面按原始 name 拼 ``<name>.<ext>`` 与
+    ``<name>_thumbnail.png``，所以显示“找不到文件”。这里把 name 规范成与写盘一致的
+    安全名（全角替换，与 ``safe_eagle_item_name`` 相同），同步重命名 jpg/缩略图。
+
+    返回 ``{"ok": bool, "changed": bool, "old_name": str, "name": str, ...}``；
+    仅修改该条目 ``.info`` 目录内文件，不触碰其它条目，可安全重复调用。
+    """
+    safe_id = validate_item_id(item_id)
+    library_path = Path(library) if library else discover_library_path(data_dir=data_dir)
+    if library_path is None or not library_path.is_dir():
+        return {"ok": False, "changed": False, "reason": "eagle_library_not_found"}
+    directory = _item_dir(library_path, safe_id)
+    if directory is None:
+        return {"ok": False, "changed": False, "reason": "eagle_item_not_found"}
+    metadata = _read_metadata(directory)
+    if not metadata:
+        return {"ok": False, "changed": False, "reason": "metadata_missing"}
+    old_name = str(metadata.get("name") or "").strip()
+    files = _regular_files(directory)
+    primaries = [p for p in files if not _is_thumb_name(p.name) and p.suffix.lower() in IMAGE_EXTS]
+    thumbs = [p for p in files if _is_thumb_name(p.name) and p.suffix.lower() in IMAGE_EXTS]
+    if not primaries and not thumbs:
+        return {"ok": False, "changed": False, "reason": "no_media", "old_name": old_name}
+    # 已经符合 Eagle 的按名查找规则（主图或缩略图文件名 = name）。
+    primary_ok = any(p.stem == old_name for p in primaries)
+    thumb_ok = any(
+        (p.stem[: -len("_thumbnail")] if p.stem.lower().endswith("_thumbnail") else "") == old_name
+        for p in thumbs
+    )
+    if old_name and (primary_ok or thumb_ok):
+        return {"ok": True, "changed": False, "old_name": old_name, "name": old_name}
+
+    try:
+        es = _eagle_sync_module()
+        safe_name = es.safe_eagle_item_name(old_name)
+    except Exception:
+        safe_name = ""
+    if not safe_name or safe_name == old_name:
+        # 兜底：直接采用磁盘上的实际主文件名（Eagle 已经做过一次去字符写盘）。
+        if primaries:
+            safe_name = primaries[0].stem
+        elif thumbs:
+            stem = thumbs[0].stem
+            safe_name = stem[: -len("_thumbnail")] if stem.lower().endswith("_thumbnail") else stem
+    if not safe_name:
+        return {"ok": False, "changed": False, "reason": "cannot_derive_name", "old_name": old_name}
+
+    renamed: List[str] = []
+    # 重命名主图/缩略图；若已存在同名目标文件且不是自己，则跳过该文件，避免覆盖用户数据。
+    for path in primaries + thumbs:
+        is_thumb = _is_thumb_name(path.name)
+        suffix = path.suffix
+        if is_thumb:
+            stem = path.stem
+            base = stem[: -len("_thumbnail")] if stem.lower().endswith("_thumbnail") else stem
+            target_name = safe_name + "_thumbnail" + suffix
+        else:
+            base = path.stem
+            target_name = safe_name + suffix
+        if base == safe_name:
+            continue
+        target = path.with_name(target_name)
+        if target.exists() and target.resolve() != path.resolve():
+            return {"ok": False, "changed": False, "reason": "target_exists",
+                    "old_name": old_name, "name": safe_name, "conflict": target.name}
+        try:
+            path.rename(target)
+            renamed.append(path.name + " -> " + target.name)
+        except OSError as exc:
+            return {"ok": False, "changed": False, "reason": "rename_failed:" + str(exc)[:80],
+                    "old_name": old_name, "name": safe_name}
+    metadata["name"] = safe_name
+    try:
+        tmp = directory / "metadata.json.tmp"
+        tmp.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(directory / "metadata.json")
+    except OSError as exc:
+        return {"ok": False, "changed": False, "reason": "metadata_write_failed:" + str(exc)[:80],
+                "old_name": old_name, "name": safe_name, "renamed": renamed}
+    # Eagle 进程内缓存了旧 name（thumbnail API 仍按旧名拼路径，直到重启才重读 metadata）；
+    # 通过官方 API 同步新 name，界面和缩略图立即生效。失败不影响磁盘修复结果。
+    eagle_synced = False
+    eagle_error = ""
+    try:
+        _eagle_item_update({"id": safe_id, "name": safe_name})
+        eagle_synced = True
+    except EagleMediaError as exc:
+        eagle_error = str(exc)
+    return {"ok": True, "changed": True, "old_name": old_name, "name": safe_name,
+            "renamed": renamed, "eagle_synced": eagle_synced, "eagle_error": eagle_error}
+
+
 def _regular_files(directory: Path) -> List[Path]:
     try:
         entries = list(directory.iterdir())
