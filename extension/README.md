@@ -5,6 +5,8 @@
 **v1.2.0 新增 Chrome 登录态采集桥**：后台常驻为本地软件领取 X / Pixiv 作品采集任务，在已登录的 Chrome 内打开不可见的临时标签页、边滚边采集作品图片并回传；同时把本机 Chrome 中相关站点的登录 Cookie 同步给本机软件，用于其在受保护站点直连。Cookie **只在本机 Chrome 扩展与 `127.0.0.1` / `localhost` 软件之间传输**，不写扩展日志、不存入 `chrome.storage`、不发送到第三方。详见下文“Chrome 登录态采集桥（v1.2.0）”。
 
 > **2026-12-20 01:30 实测补充**：v1.2.0 采集桥已在真实 Chrome（已登录 X / Pixiv）上跑通——X 关注预览 6 图、`@DMFSXQ` 完整 13 件、`@boridongja` 19 件；Pixiv 增量 154 件 / 0 下载（约 7 秒）。本轮针对真实页面补强了 X `/media` 网格选择器、Pixiv `since` 日期预过滤与增量跳过、请求硬超时（单次 50s / 总 250s）、`sign` 等新字段；并加入 `tools/test_browser_collect_fixture.py`（**18/18，276 断言**）。X 仅取网格里的**静态图片**，视频/GIF 跳过，多图推文目前只取首图；其他平台仍由本地软件用 Chrome 同步的 Cookie 直连（小红书不自动抓作品，Gelbooru 仍未接入）。采集失败会返回明确中文原因，不会静默改走匿名接口。
+>
+> **2026-12-20 19:05 空闲节能更新**：采集桥不再固定每 8 秒心跳、每 1.2 秒轮询。空闲时 **心跳 25 秒 / Cookie 刷新 3 分钟 / 轮询 1.5→3→6→8 秒退避**；有任务时立即领取（进行中 700ms）。弹窗顶部新增「**Chrome 登录态采集桥**」开关：关闭后停止心跳、轮询与 Cookie 同步并显示「已暂停」，重新打开立即恢复。`tools/test_bridge_idle.py` 真实 Chromium 扩展 + 本地 stub **13/0**（空闲 13 秒 1 次轮询、关闭 6 秒 0 请求、重开即恢复）。
 
 > **2026-12-20 16:10 更新（Pixiv 全量分页）**：Pixiv 作品页是客户端分页，原先只滚动 DOM 只能取到第一页（48 件）。现在 `browser_collect.js` 先在已登录的 Pixiv 页面上下文请求 `/ajax/user/<uid>/profile/all` 取得全部基础作品 ID，再逐条读 `/ajax/illust/<id>` 与 `/pages`；接口失败时才回退 DOM 滚动。采集上限提高到 500；支持 `known_ids` 预过滤与 `since` 日期过滤（增量更新更快）。真实实测 Novelance 由 86 件补全为 107 件（67 个基础作品，含 2015–2016 旧作）；`tools/test_browser_collect_fixture.py` 更新为 **21/21（297 断言）**，`dist/` 的 1.2.0 zip 已按最新脚本重新打包。**已加载过扩展的用户请在 `chrome://extensions` 点一次重新加载**，否则仍运行旧脚本（只会抓第一页）。
 
@@ -34,7 +36,7 @@
 - `scripting`：关注列表采集时按需向当前标签页注入 `shared/sites.js` 与 `content/collector.js`；作品采集桥按需向自己创建的临时标签页注入 `content/browser_collect.js`。不声明静态 `content_scripts`，不常驻读取网页。
 - `storage`：保存本地服务地址、当前运行状态 `activeRun` 和上次结果 `lastRun`，弹窗关闭/重开后仍可恢复。
 - `cookies`：v1.2.0 采集桥读取 `pixiv.net`、`x.com` / `twitter.com`、`bilibili.com`、`weibo.com` / `weibo.cn`、`xiaohongshu.com`、`artstation.com`、`mihuashi.com`、`gelbooru.com` 的 Cookie，只随心跳发往用户设置的本机软件地址；不打印、不写入扩展存储；弹窗只显示平台名，不显示 Cookie 值。本地软件负责缓存这些 Cookie 供其抓取使用，请勿把本机服务暴露到公网。
-- `alarms`：每 30 秒唤醒扩展 service worker 维持采集桥心跳/轮询，降低 MV3 后台被挂起导致的漏任务。
+- `alarms`：每 30 秒唤醒扩展 service worker 兜底保活采集桥；采集桥开关关闭时清除该 alarm，不发送任何心跳/轮询。
 - `host_permissions`：仅为上述站点域名、`127.0.0.1` 与 `localhost`。API 关注页在页面上下文中带登录态读取「正在关注」数据；DOM 关注页只解析当前页面；采集桥只在自身创建的临时标签页中运行。
 - 无远程脚本、无第三方统计、无 eval；弹窗、内容脚本和样式全部本地打包。仅使用本机回环 HTTP，不向外部主机发送采集结果或 Cookie。
 
@@ -57,6 +59,12 @@
 ### 弹窗关闭/切换页面会丢吗？
 
 不会。采集由后台 service worker 驱动，进度和结果通过 `chrome.storage.local`（`activeRun` / `lastRun`）与 runtime 消息同步。关闭弹窗不会中止后台采集或取消已发出的同步请求；再次打开弹窗会恢复进度或上次结果。请保持被采集的标签页开启，且不要在采集中刷新/关闭该页。目前没有「取消采集」按钮；如需中止，可在 `chrome://extensions` 刷新扩展并刷新目标页。若浏览器休眠/强杀后台任务，下次打开弹窗时运行状态会被处理为中断并给出提示，可重新采集。
+
+### 采集桥空闲时占资源吗？怎么关？
+
+- **默认开启**：采集桥需要保持在线，软件才能用 Chrome 登录态抓 X / Pixiv。空闲时不会再每 2 秒查询：轮询间隔从 1.5 秒逐步退避到 **8 秒**；心跳 **25 秒**一次；Cookie 每 **3 分钟**刷新一次。真实数据会打开临时标签页，空闲时不会创建标签页，也不会读取页面。
+- **开关**：扩展弹窗顶部「Chrome 登录态采集桥」右侧开关。关闭后立即停止后台心跳、任务轮询、Cookie 同步（alarm 一并清除），状态显示「已暂停」，不会产生采集桥请求；已打开的软件设置卡会在约 40 秒后自然显示未连接。重新打开后立即心跳并恢复「已连接」。
+- **与关注采集无关**：关闭采集桥只影响 X / Pixiv 的作品抓取与 Cookie 同步；手动「获取本页 / 获取全部」关注采集仍可正常使用。
 
 ## 3. 七个平台：打开哪个页面、能拿到什么
 
@@ -135,13 +143,16 @@ python -X utf8 tools/test_chrome_bridge.py
 
 # 5) 其他平台 Chrome Cookie 直连（mock）
 python -X utf8 tools/test_cookie_sites.py
+
+# 6) 采集桥空闲退避/开关（真实 Chromium 扩展 + 本地 stub，约 35 秒）
+python -X utf8 tools/test_bridge_idle.py
 ```
 
 - 测试完全离线：Pixiv/Bilibili 用 Playwright route mock（`fetch` 同源/跨源拦截），DOM 用本地静态 fixture 页面注入 `shared/sites.js` + `content/collector.js`（Chromium 实际执行），真实加载冒烟用临时本机 HTTP stub 接收扩展的 `/api/health`、`/api/following/collect` 和 `/#/following` 页面；不访问真实平台、不写真实 `data/`、不向真实 8788 或隔离 8795 发起采集/写入（真实服务状态由主控另行只读核验）。详见 `extension/TEST_REPORT.md`。
 - 浏览器可执行文件查找顺序可用环境变量 `AC_CHROME` 覆盖；冒烟需桌面会话（`headless=False` 才能加载 MV3 扩展）；若不可用，可用 `--only static` 或 `--no-smoke`，结果以最近一次真实加载记录为准。
 - `node --check` 只在 PATH 有 node 时运行；无 node 时脚本会提示并用 Chromium 的 JS parser 校验四个脚本语法。
 - 关注列表适配器实测记录（2026-12-19）：**25 通过 / 0 失败 / 0 跳过**（2 项 manifest/静态契约 + 23 项 Chromium fixture/加载测试；含 3 项 X 2026 新 DOM/虚拟列表/错误分类测试与真实扩展加载冒烟），zip 结构/SHA-256 校验通过。最新结果、扩展 ID、随机端口与复现输出见 `extension/TEST_REPORT.md`。
-- 作品采集桥记录（2026-12-20）：`tools/test_browser_collect_fixture.py` **18/18，276 断言**（真实 X `/media` 无 `primaryColumn`/`tweetPhoto` 的 DOM 样本、Pixiv 详情/分页/`since` 预过滤/429 停止、多图与去重、超时回传、小红书拒绝、通用封面兜底）；`tools/test_chrome_bridge.py` **8/8**。真实 Chrome 实测：X 关注预览 6 图、`@DMFSXQ` 13 件、`@boridongja` 19 件；Pixiv 增量 0 下载；真实抓取时 Chrome 需保持打开并已登录。
+- 作品采集桥记录（2026-12-20）：`tools/test_browser_collect_fixture.py` **18/18，276 断言**（真实 X `/media` 无 `primaryColumn`/`tweetPhoto` 的 DOM 样本、Pixiv 详情/分页/`since` 预过滤/429 停止、多图与去重、超时回传、小红书拒绝、通用封面兜底）；`tools/test_chrome_bridge.py` **8/8**；`tools/test_bridge_idle.py` **13/0**（空闲 13s 1 次 poll、0 heartbeat；关闭 6s 0 请求；重开立即恢复；无 JS 异常）。真实 Chrome 实测：X 关注预览 6 图、`@DMFSXQ` 13 件、`@boridongja` 19 件；Pixiv 增量 0 下载；真实抓取时 Chrome 需保持打开并已登录。
 
 ### 目录结构
 

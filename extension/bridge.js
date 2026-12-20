@@ -12,8 +12,14 @@
  */
 
 const BRIDGE_WORKER = 'chrome-extension';
-const BRIDGE_HEARTBEAT_MS = 8000;
-const BRIDGE_POLL_MS = 1200;
+const BRIDGE_ENABLED_KEY = 'bridgeEnabled';
+// 空闲节能：心跳 25 秒一次（< 后端 40 秒在线 TTL），Cookie 只在首次/每 3 分钟/每个任务前读取；
+// 轮询从 1.5 秒逐步退避到 8 秒，任务执行期间保持快速轮询。
+const BRIDGE_HEARTBEAT_MS = 25000;
+const BRIDGE_COOKIE_REFRESH_MS = 180000;
+const BRIDGE_POLL_ACTIVE_MS = 700;
+const BRIDGE_POLL_IDLE_START_MS = 1500;
+const BRIDGE_POLL_IDLE_MAX_MS = 8000;
 // 页面加载 + 内容脚本预算必须小于后端超时（preview 90s / crawl 300s）。
 // 内容脚本 preview 预算 45s、crawl 预算 240s；外层硬超时 preview 50s / crawl 250s。
 const BRIDGE_TAB_TIMEOUT_MS = 28000;
@@ -36,6 +42,10 @@ const BRIDGE_COOKIE_DOMAINS = {
 
 const bridgeRuntime = {
   started: false,
+  enabled: true,
+  prefLoaded: false,
+  idlePolls: 0,
+  lastCookieAt: 0,
   heartbeatTimer: null,
   pollTimer: null,
   polling: false,
@@ -131,20 +141,26 @@ async function bridgeCollectCookies() {
   return out;
 }
 
-async function bridgeHeartbeat() {
-  let cookies = {};
-  try {
-    cookies = await bridgeCollectCookies();
-  } catch (err) { /* ignore */ }
-  bridgeRuntime.cookiePlatforms = Object.keys(cookies);
+async function bridgeHeartbeat(forceCookies) {
+  let cookies = null;
+  const now = Date.now();
+  if (forceCookies || !bridgeRuntime.lastCookieAt || (now - bridgeRuntime.lastCookieAt) > BRIDGE_COOKIE_REFRESH_MS) {
+    cookies = {};
+    try {
+      cookies = await bridgeCollectCookies();
+    } catch (err) { /* ignore */ }
+    bridgeRuntime.cookiePlatforms = Object.keys(cookies);
+    bridgeRuntime.lastCookieAt = now;
+  }
+  const body = {
+    worker_id: BRIDGE_WORKER,
+    version: (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.2.0',
+  };
+  if (cookies !== null) body.cookies = cookies;
   const response = await bridgeFetch(bridgeBaseUrl() + '/api/chrome-bridge/heartbeat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      worker_id: BRIDGE_WORKER,
-      version: (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.2.0',
-      cookies: cookies,
-    }),
+    body: JSON.stringify(body),
   }, BRIDGE_API_TIMEOUT_MS);
   if (!response.ok) throw new Error('heartbeat HTTP ' + response.status);
   const payload = await response.json();
@@ -333,6 +349,8 @@ async function bridgeRunOneJob(job) {
   bridgeRuntime.lastJobAt = Date.now();
   bridgeRuntime.lastJobId = String(job.id || '');
   bridgeRuntime.lastJobPlatform = String(job.platform || '');
+  // 任务开始前刷新一次 Cookie 心跳，确保后端下载受限图片时用的是当前登录态。
+  try { await bridgeHeartbeat(true); } catch (err) { /* 不阻塞任务 */ }
   let ok = false;
   let data = null;
   let error = '';
@@ -373,31 +391,114 @@ async function bridgeRunOneJob(job) {
 }
 
 async function bridgePollOnce() {
-  if (bridgeRuntime.polling) return;
+  if (bridgeRuntime.polling || !bridgeRuntime.started || !bridgeRuntime.enabled) return;
   bridgeRuntime.polling = true;
+  let hadJob = false;
+  let pollOk = true;
   try {
     const response = await bridgeFetch(bridgeBaseUrl() + '/api/chrome-bridge/poll?worker_id=' + encodeURIComponent(BRIDGE_WORKER), {}, BRIDGE_API_TIMEOUT_MS);
     if (!response.ok) throw new Error('poll HTTP ' + response.status);
     const payload = await response.json();
     if (payload && payload.ok && payload.job) {
+      hadJob = true;
       await bridgeRunOneJob(payload.job);
     }
   } catch (err) {
+    pollOk = false;
     bridgeRuntime.lastError = bridgeFriendlyError(err, '轮询本地服务失败');
   } finally {
     bridgeRuntime.polling = false;
-    if (bridgeRuntime.started) {
+    if (bridgeRuntime.started && bridgeRuntime.enabled) {
+      if (hadJob) {
+        bridgeRuntime.idlePolls = 0;
+      } else {
+        bridgeRuntime.idlePolls = Math.min(5, bridgeRuntime.idlePolls + 1);
+      }
+      let delay;
+      if (hadJob) {
+        delay = BRIDGE_POLL_ACTIVE_MS;
+      } else {
+        const step = Math.max(0, bridgeRuntime.idlePolls - 1);
+        delay = Math.min(BRIDGE_POLL_IDLE_MAX_MS, BRIDGE_POLL_IDLE_START_MS * Math.pow(2, Math.min(step, 3)));
+      }
+      if (!pollOk) delay = Math.max(delay, 3000);
       clearTimeout(bridgeRuntime.pollTimer);
-      bridgeRuntime.pollTimer = setTimeout(function () { bridgePollOnce(); }, BRIDGE_POLL_MS);
+      bridgeRuntime.pollTimer = setTimeout(function () { bridgePollOnce(); }, delay);
     }
   }
 }
 
-async function bridgeStart() {
-  if (bridgeRuntime.started) return;
-  bridgeRuntime.started = true;
+function bridgeLoadPref() {
+  if (bridgeRuntime.prefLoaded) return Promise.resolve(bridgeRuntime.enabled);
+  if (!bridgeRuntime.prefPromise) {
+    bridgeRuntime.prefPromise = new Promise(function (resolve) {
+      let settled = false;
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        bridgeRuntime.prefLoaded = true;
+        bridgeRuntime.enabled = (value !== false);
+        resolve(bridgeRuntime.enabled);
+      }
+      try {
+        if (chrome.storage && chrome.storage.local && chrome.storage.local.get) {
+          chrome.storage.local.get([BRIDGE_ENABLED_KEY], function (res) {
+            const err = chrome.runtime && chrome.runtime.lastError;
+            finish(err ? true : (res ? res[BRIDGE_ENABLED_KEY] : undefined));
+          });
+          setTimeout(function () { finish(true); }, 1200);
+        } else {
+          finish(true);
+        }
+      } catch (err) {
+        finish(true);
+      }
+    });
+  }
+  return bridgeRuntime.prefPromise;
+}
+
+function bridgeClearTimers() {
+  if (bridgeRuntime.heartbeatTimer) clearInterval(bridgeRuntime.heartbeatTimer);
+  if (bridgeRuntime.pollTimer) clearTimeout(bridgeRuntime.pollTimer);
+  bridgeRuntime.heartbeatTimer = null;
+  bridgeRuntime.pollTimer = null;
+}
+
+function bridgeStop() {
+  bridgeRuntime.started = false;
+  bridgeRuntime.idlePolls = 0;
+  bridgeClearTimers();
+  try { chrome.alarms.clear('ac-bridge-keepalive'); } catch (err) { /* ignore */ }
+  bridgeRuntime.lastHeartbeatOk = false;
+  bridgeRuntime.lastError = '';
+}
+
+async function bridgeSetEnabled(enabled) {
+  const on = !!enabled;
+  bridgeRuntime.enabled = on;
+  bridgeRuntime.prefLoaded = true;
+  bridgeRuntime.prefPromise = Promise.resolve(on);
   try {
-    await bridgeHeartbeat();
+    if (chrome.storage && chrome.storage.local && chrome.storage.local.set) {
+      chrome.storage.local.set({ bridgeEnabled: on });
+    }
+  } catch (err) { /* ignore */ }
+  if (!on) {
+    bridgeStop();
+    return false;
+  }
+  ensureBridge();
+  return true;
+}
+
+async function bridgeStart() {
+  await bridgeLoadPref();
+  if (!bridgeRuntime.enabled || bridgeRuntime.started) return;
+  bridgeRuntime.started = true;
+  bridgeRuntime.idlePolls = 0;
+  try {
+    await bridgeHeartbeat(true);
   } catch (err) {
     bridgeRuntime.lastHeartbeatOk = false;
     bridgeRuntime.lastError = bridgeFriendlyError(err, '连接本地服务失败');
@@ -413,25 +514,72 @@ async function bridgeStart() {
 }
 
 function ensureBridge() {
-  bridgeStart().catch(function () {});
+  bridgeLoadPref().then(function (enabled) {
+    if (!enabled) return;
+    bridgeStart().catch(function () {});
+    try {
+      chrome.alarms.create('ac-bridge-keepalive', { periodInMinutes: 0.5 });
+    } catch (err) { /* alarms 不可用时依赖当前 SW 生命周期 */ }
+  }).catch(function () {});
+}
+
+async function bridgeNudge(forceCookies) {
+  const enabled = await bridgeLoadPref();
+  if (!enabled) return;
+  bridgeRuntime.idlePolls = 0;
+  if (!bridgeRuntime.started) {
+    ensureBridge();
+    return;
+  }
   try {
-    chrome.alarms.create('ac-bridge-keepalive', { periodInMinutes: 0.5 });
-  } catch (err) { /* alarms 不可用时依赖当前 SW 生命周期 */ }
+    await bridgeHeartbeat(!!forceCookies);
+  } catch (err) {
+    bridgeRuntime.lastHeartbeatOk = false;
+    bridgeRuntime.lastError = bridgeFriendlyError(err, '心跳失败');
+  }
+  if (bridgeRuntime.started && bridgeRuntime.enabled) {
+    clearTimeout(bridgeRuntime.pollTimer);
+    bridgeRuntime.pollTimer = setTimeout(function () { bridgePollOnce(); }, 80);
+  }
 }
 
 async function bridgeStatusForPopup() {
+  const enabled = await bridgeLoadPref();
+  if (!enabled) {
+    return {
+      ok: true,
+      enabled: false,
+      connected: false,
+      server: null,
+      extension: {
+        enabled: false,
+        base_url: bridgeBaseUrl(),
+        heartbeat_ok: false,
+        heartbeat_at: bridgeRuntime.lastHeartbeatAt,
+        last_error: '',
+        last_job_platform: bridgeRuntime.lastJobPlatform,
+        last_job_at: bridgeRuntime.lastJobAt,
+        last_result: bridgeRuntime.lastResultText,
+        heartbeat_interval_ms: BRIDGE_HEARTBEAT_MS,
+        idle_poll_max_ms: BRIDGE_POLL_IDLE_MAX_MS,
+        cookie_refresh_ms: BRIDGE_COOKIE_REFRESH_MS,
+      },
+    };
+  }
   ensureBridge();
   let server = null;
   try {
     const response = await bridgeFetch(bridgeBaseUrl() + '/api/chrome-bridge/status', {}, 4000);
     if (response.ok) server = await response.json();
   } catch (err) { /* 本地服务未启动 */ }
-  const connected = !!(server && server.connected);
+  const serverConnected = !!(server && server.connected);
   return {
     ok: true,
-    connected: connected,
+    enabled: enabled,
+    connected: enabled && serverConnected,
     server: server || null,
     extension: {
+      enabled: enabled,
       base_url: bridgeBaseUrl(),
       heartbeat_ok: bridgeRuntime.lastHeartbeatOk,
       heartbeat_at: bridgeRuntime.lastHeartbeatAt,
@@ -439,14 +587,38 @@ async function bridgeStatusForPopup() {
       last_job_platform: bridgeRuntime.lastJobPlatform,
       last_job_at: bridgeRuntime.lastJobAt,
       last_result: bridgeRuntime.lastResultText,
+      heartbeat_interval_ms: BRIDGE_HEARTBEAT_MS,
+      idle_poll_max_ms: BRIDGE_POLL_IDLE_MAX_MS,
+      cookie_refresh_ms: BRIDGE_COOKIE_REFRESH_MS,
     },
   };
 }
 
 chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
   if (!message || typeof message.type !== 'string') return false;
-  if (message.type === 'AC_BRIDGE_STATUS' || message.type === 'AC_ENSURE_BRIDGE') {
+  if (message.type === 'AC_SET_BRIDGE_ENABLED') {
+    const wanted = message.enabled !== false;
+    Promise.resolve()
+      .then(function () { return bridgeSetEnabled(wanted); })
+      .then(function (on) {
+        if (!on) return null;
+        return bridgeNudge(true);
+      })
+      .then(function () { return bridgeStatusForPopup(); })
+      .then(function (result) { sendResponse(result); })
+      .catch(function (err) { sendResponse({ ok: false, connected: false, error: bridgeFriendlyError(err, '') }); });
+    return true;
+  }
+  if (message.type === 'AC_BRIDGE_STATUS') {
     bridgeStatusForPopup()
+      .then(function (result) { sendResponse(result); })
+      .catch(function (err) { sendResponse({ ok: false, connected: false, error: bridgeFriendlyError(err, '') }); });
+    return true;
+  }
+  if (message.type === 'AC_ENSURE_BRIDGE') {
+    Promise.resolve()
+      .then(function () { return bridgeNudge(true); })
+      .then(function () { return bridgeStatusForPopup(); })
       .then(function (result) { sendResponse(result); })
       .catch(function (err) { sendResponse({ ok: false, connected: false, error: bridgeFriendlyError(err, '') }); });
     return true;
@@ -456,8 +628,14 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
 
 chrome.alarms.onAlarm.addListener(function (alarm) {
   if (alarm && alarm.name === 'ac-bridge-keepalive') {
-    ensureBridge();
-    bridgePollOnce();
+    bridgeLoadPref().then(function (enabled) {
+      if (!enabled) return;
+      ensureBridge();
+      if (bridgeRuntime.started && !bridgeRuntime.polling) {
+        clearTimeout(bridgeRuntime.pollTimer);
+        bridgePollOnce();
+      }
+    }).catch(function () {});
   }
 });
 

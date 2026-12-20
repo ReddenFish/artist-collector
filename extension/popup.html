@@ -57,6 +57,10 @@
             <strong id="bridgeTitle">Chrome 登录态采集桥</strong>
             <span id="bridgeDetail">正在连接…</span>
           </div>
+          <label class="bridge-switch" title="关闭后停止后台心跳与轮询；需要采集 X/Pixiv 时再打开">
+            <input type="checkbox" id="bridgeEnabled" aria-label="启用后台 Chrome 登录态采集">
+            <span class="bridge-slider" aria-hidden="true"></span>
+          </label>
           <button id="bridgeRetry" class="btn-small btn-reset" type="button" title="重新检测">检测</button>
         </div>
       </section>

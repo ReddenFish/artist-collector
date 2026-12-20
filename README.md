@@ -1,5 +1,6 @@
 # 画师收集器 · 本地画师档案库（Qt 原生桌面版）
 
+> **2026-12-20 19:05 更新（最新）**：**空闲节能与采集桥开关**——扩展 `bridge.js` 原先固定每 8 秒心跳、每 1.2 秒查询一次任务；现在空闲时心跳降到 **25 秒**、Cookie 每 **3 分钟**刷新一次，任务轮询从 **1.5 秒逐步退避到 8 秒**，有任务时立即切回 700ms；扩展弹窗新增「**Chrome 登录态采集桥**」开关，关闭后停止后台心跳/轮询/Cookie 同步并显示「已暂停」，重新打开立即恢复。新增 `tools/test_bridge_idle.py`（真实 Chromium 扩展 + 本地 stub）**13/0**：空闲 13 秒 1 次轮询、关闭后 6 秒 0 请求、重开后立即恢复。**新代码已打包进 `dist/artist-collector-extension-1.2.0.zip`；当前已打开的 Chrome 需在 `chrome://extensions` 对「画师收集器 · 关注采集」点一次刷新图标才会生效**（旧进程仍按 8 秒心跳，未自动重载）；说明见 §13.1/§13.6 与 §14.10。  
 > **2026-12-20 18:13 更新（最新）**：**作品画廊相册堆叠补到 Eagle 画廊**——此前只有“爬虫作品”视图按作品相册折叠，详情默认展示的 Eagle 画廊是平铺的。新增 `annotate_eagle_gallery`：复用爬虫作品的相册字段、合并“Eagle 条目已被清理但本地缓存仍在”的页面、把 Eagle 原生多图项目按作品 URL 归组，并按实际存在的页面数校正徽标（如 Novelance `57608263` 由 10 校正为 9）。真实数据 Novelance：Eagle 画廊 151 项（含 23 张本地缓存页），折叠为 82 张可见卡片、21 个多图相册；Eagle 新媒体 151/151、本地缓存 31/31 均可读；`test_eagle_album_gallery.py` 4/4、`test_album_fields.py` 18/18、`test_qt_eagle_gallery.py` 189/0、`test_qt_detail_ui_fixes.py` 556/0。另修复窄窗（<720px）详情头部两列横向溢出：改为纵向堆叠。后端 PID **1732**、Qt 窗口 pythonw PID **23856**（用户 18:13:59 重新打开，已加载新代码）。详见文末 **§14.9**。  
 > **2026-12-20 17:55 更新（最新）**：**Eagle 画廊“找不到文件”已处理**——新增本地缓存兜底（Eagle 媒体缺失时自动按画师缓存补回）与详情中栏「重新下载缺失图」按钮 / `POST /api/artists/<id>/redownload-missing`（Pixiv 可按页面重新下载原图，其它平台先走本地缓存）。实测真实数据：Novelance 128/128、BORI DONGJA 19/19 媒体均恢复为 HTTP 200；`test_qt_detail_ui_fixes.py` 556/0。当前运行态：后端 PID **12728**、Qt 窗口 PID **41092**（17:52 重启加载按钮）。详见 **§14.8**。  
 
@@ -624,8 +625,8 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 
 1. **重新加载扩展**：Chrome 打开 `chrome://extensions`，开启右上角“开发者模式”，找到 **画师收集器 · 关注采集**，点卡片上的刷新/重新加载按钮；首次安装则点“加载已解压的扩展程序”并选择 `extension/` 目录。确认版本显示 **1.2.0**。
    - 1.2.0 新增 `cookies`、`alarms` 权限与 Gelbooru 站点权限（manifest 权限为 `activeTab, scripting, storage, tabs, cookies, alarms`）。若 Chrome 提示确认新增权限，请允许并确认扩展处于启用状态。
-2. **保持 Chrome 运行，并在 Chrome 中登录**：用你自己的账号在 Chrome 登录 `x.com`、`pixiv.net`（需要在其他平台使用登录态的，也先在 Chrome 登录对应站点）。扩展每 **8 秒**心跳，把各平台可读取到的登录 Cookie 同步给本机后端；Chrome 关闭或扩展未加载后不会再有新心跳。
-3. **打开软件并确认连接**：启动画师收集器（本机服务运行在 `127.0.0.1:8788`），进入 **设置 → Chrome 登录态采集**。绿色 `● 已连接`、最近心跳时间和“已同步登录态站点”出现即就绪；未连接可等 8–10 秒、点“立即检查”，或点“复制 chrome://extensions”重新打开扩展页检查是否已重载/启用。状态卡每 2 秒自动刷新。
+2. **保持 Chrome 运行，并在 Chrome 中登录**：用你自己的账号在 Chrome 登录 `x.com`、`pixiv.net`（需要在其他平台使用登录态的，也先在 Chrome 登录对应站点）。扩展默认开启采集桥：空闲时每 **25 秒**心跳一次（Cookie 每 **3 分钟**刷新一次），把各平台可读取到的登录 Cookie 同步给本机后端；Chrome 关闭或扩展未加载后不会再有新心跳。可在扩展弹窗顶部「Chrome 登录态采集桥」开关暂停/恢复（关闭后不心跳、不轮询、不同步 Cookie；有任务时仍会自动加速）。
+3. **打开软件并确认连接**：启动画师收集器（本机服务运行在 `127.0.0.1:8788`），进入 **设置 → Chrome 登录态采集**。绿色 `● 已连接`、最近心跳时间和“已同步登录态站点”出现即就绪；刚重启服务后心跳有效期为约 40 秒，等 25–30 秒（或到扩展弹窗点一下检测）即可；未连接可点“立即检查”，或点“复制 chrome://extensions”重新打开扩展页检查是否已重载/启用。状态卡每 2 秒自动刷新。
 4. **照常使用**：关注列表的预览/更新预览、详情“重新抓取”和完整爬虫中，X/Twitter 与 Pixiv 会优先走 Chrome 登录态页面采集。扩展同步的 **ArtStation、B站、微博、米画师、小红书** Cookie（task-60 新增）也会被对应站点爬虫按 host 白名单只读使用：无 Cookie 时保持原匿名/访客方式，有 Cookie 但请求失败时按真实错误返回，不静默改走匿名重试。**Gelbooru 仍走原 Grabber/公开页路径，尚未接入 Chrome Cookie**（详见 13.2）。详细关注流程见 [`docs/following.md`](docs/following.md)。
 
 > 不要在画师收集器里填写账号密码来“登录 Chrome”；登录动作只在 Chrome 中完成。扩展不向第三方发送 Cookie，仅在本机扩展与本机 127.0.0.1 后端之间传递。`data/` 下 Cookie 文件属于本机敏感数据，不要打包或分享。
@@ -662,7 +663,7 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 | `POST /api/chrome-bridge/result` | 扩展回传任务结果（成功/失败/作品数据）；服务端唤醒等待中的采集。 |
 
 - 仅本机使用：路由**无认证**且返回 `Access-Control-Allow-Origin: *`，扩展只访问 `127.0.0.1`/`localhost`；不要把 8788 暴露到公网/局域网，也不要让不可信页面调用。
-- `worker_id` 缺省为 `chrome-extension`。扩展端心跳约 8 秒、轮询约 1.2 秒，`chrome.alarms` 约 30 秒保活；后台标签页加载最多等 28 秒，preview 预算 55 秒、crawl 预算 240 秒（后端等待超时 90/300 秒）。任务队列、inflight 与等待者为进程内状态；重启后清空，只从状态文件恢复心跳元数据。
+- `worker_id` 缺省为 `chrome-extension`。扩展端空闲心跳 **25 秒**、Cookie 刷新 **3 分钟**、空闲轮询 **1.5→3→6→8 秒**退避，领取任务时立即加速到 700ms；`chrome.alarms` 约 30 秒保活（关闭采集桥后清除）。后台标签页加载最多等 28 秒，preview 预算 55 秒、crawl 预算 240 秒（后端等待超时 90/300 秒）；任务执行期间每 25 秒心跳会被任务轮询/心跳续期，服务端连接有效期约 40 秒。任务队列、inflight 与等待者为进程内状态；重启后清空，只从状态文件恢复心跳元数据。
 
 **本机数据文件（均在 `data/`，勿外传）**
 
@@ -674,7 +675,7 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 
 **数据流与源码**
 
-- 链路：Chrome 登录 Cookie → `extension/bridge.js` 每 8 秒 heartbeat → `app/chrome_bridge.py`；X/Pixiv 任务 → 扩展 poll → 后台标签页内 `extension/content/browser_collect.js` → result → `app/importers.py`/`app/crawler.py`。其他平台 Cookie 由 `app/crawler_auth.py` 只读 helper 读取并仅对对应站点 API host 附带，已接入 ArtStation/B站/微博/米画师/小红书站点模块（见 §13.2）；Gelbooru 尚未接入。总览见 [`docs/architecture.md`](docs/architecture.md) §16。
+- 链路：Chrome 登录 Cookie → `extension/bridge.js` heartbeat（空闲 25 秒；弹窗可暂停）→ `app/chrome_bridge.py`；X/Pixiv 任务 → 扩展 poll（空闲 1.5→8 秒退避，有任务立即 700ms）→ 后台标签页内 `extension/content/browser_collect.js` → result → `app/importers.py`/`app/crawler.py`。其他平台 Cookie 由 `app/crawler_auth.py` 只读 helper 读取并仅对对应站点 API host 附带，已接入 ArtStation/B站/微博/米画师/小红书站点模块（见 §13.2）；Gelbooru 尚未接入。总览见 [`docs/architecture.md`](docs/architecture.md) §16。
 - 扩展：`extension/manifest.json`（1.2.0；`cookies`、`alarms`、Gelbooru host 权限）、`extension/bridge.js`（心跳/轮询/后台标签/结果回传）、`extension/background.js`（加载 bridge）、`extension/content/browser_collect.js`（X/Pixiv 页内采集；不读取/打印/存储 Cookie）、`extension/popup_bridge.js`。
 - 后端：`app/chrome_bridge.py`（状态、Cookie/私密文件、任务队列、`collect` 等待）、`app/server.py`（4 路由 + CORS、启动时 `configure(data_dir=...)`）、`app/importers.py`（关注预览/重抓与导入的 Chrome 优先及非回退边界）、`app/crawler.py`（完整爬虫 Chrome 来源、复用统一限速队列）、`app/crawler_auth.py`（其他站点 Cookie 只读 helper + host 白名单）、`app/crawler_sites_art_bili.py` / `app/crawler_sites_mihuashi_weibo.py` / `app/crawler_sites_xhs.py`（ArtStation/B站/微博/米画师/小红书 Cookie 接入）。隔离单测 `tools/test_cookie_sites.py`（13/13 PASS，mock 无外网）。
 - 桌面：`qt_app/widgets/chrome_bridge_card.py`、`qt_app/pages/settings_page.py`。
@@ -698,10 +699,11 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 
 ### 13.6 常见问题
 
-- **状态卡一直 `● 未连接`**：确认 Chrome 正在运行、扩展 1.2.0 已启用并重新加载过；打开 `chrome://extensions` 看扩展是否有报错；确认画师收集器后端 8788 在运行；等 8–10 秒或点“立即检查”。若提示旧后端无该接口，重启软件。
+- **状态卡一直 `● 未连接`**：确认 Chrome 正在运行、扩展 1.2.0 已启用并重新加载过；打开 `chrome://extensions` 看扩展是否有报错；确认画师收集器后端 8788 在运行；等 25–30 秒或点“立即检查”。若提示旧后端无该接口，重启软件。
+- **弹窗显示「采集桥 · 已暂停」/想省资源**：在扩展弹窗顶部切换「Chrome 登录态采集桥」开关即可。关闭后停止后台心跳、任务轮询和 Cookie 同步（不占网络/CPU），重新打开后几秒内恢复「已连接」；关闭期间 X/Pixiv 任务不会走 Chrome 通道。
 - **X/Pixiv 提示 `Chrome 登录态采集失败：…`**：Chrome 在线但采集失败不会回退匿名接口。按提示在 Chrome 打开对应站点确认登录/验证码/访问限制；`x.com` 需能打开目标主页；Pixiv 遇 429 或“访问频率受限”时停止连续重试、稍后再试。详见 [`docs/following.md`](docs/following.md)。
 - **提示“Chrome 登录态采集通道未连接，使用旧采集方式。”**：说明扩展没有有效心跳（未重载、Chrome 关闭或扩展被禁用），旧公开接口可能受匿名限制/限流。
-- **“已同步站点”缺少某平台**：该平台在当前 Chrome 配置里没有登录 Cookie，或 Cookie 已过期；在 Chrome 重新登录后等一次心跳（约 8 秒）。
+- **“已同步站点”缺少某平台**：该平台在当前 Chrome 配置里没有登录 Cookie，或 Cookie 已过期；在 Chrome 重新登录后等下一次心跳（最多约 25 秒；Cookie 3 分钟刷新一次，重新打开开关可立即刷新）。
 - **隐私**：状态卡、`GET /api/chrome-bridge/status` 只返回站点名/时间/队列摘要，不回显 Cookie 值；请勿分享 `data/chrome_bridge_cookies.json`、`crawler_auth.json` 或日志。
 
 ---
@@ -799,3 +801,16 @@ python -X utf8 tools\bench_eagle_sync.py                  # mock loopback 基准
 - **测试**：`tools/test_eagle_album_gallery.py` 4/4；`tools/test_album_fields.py` 18/18；`tools/test_qt_eagle_gallery.py` 189/0（含 640×800、699×812 截图与大师评级交互）；`tools/test_qt_detail_ui_fixes.py` 556/0。
 - **运行态（18:10）**：后端 PID **1732**（加载相册标注与窄窗修复）；桌面由 `画师收集器.exe` 重启为 pythonw PID **45672**，复用 1732。Chrome 扩展 1.2.0 与桥保持连接。
 - **边界**：Eagle 原生多图项目没有可靠的“作品 id”字段，按规范化 URL/标题归组；用户手工放在同一目录下的无关素材不会被合并，也不会被删除。Eagle 搜索索引 151 vs 磁盘 metadata 172 的差异仍属 Eagle 自身索引问题，本程序不自动清理用户素材。
+
+### 14.10 2026-12-20 18:33–19:05 优化记录（采集桥空闲退避、暂停开关）
+
+- **问题**：Chrome 扩展 `bridge.js` 原先固定每 8 秒心跳、每 1.2 秒轮询任务，空闲时也在持续请求本机服务；用户询问能否让软件/插件闲置时不占资源，并加一个开关。
+- **扩展端改动**（`extension/bridge.js`、`popup.js`/`popup.html`/`popup.css`/`popup_bridge.js`）：
+  - 空闲心跳 8s → **25s**；Cookie 同步 8s → **3 分钟**一次（有任务/手动检测/切开关时强制刷新）。
+  - 任务轮询从固定 1.2s 改为 **1.5 → 3 → 6 → 8 秒**指数退避（最多 8s）；领取到任务或手动检测后立即恢复到约 700ms；任务执行期间继续心跳，不让服务端误判离线。
+  - 新增弹窗顶部「**Chrome 登录态采集桥**」开关（`chrome.storage.local: bridgeEnabled`，默认开）。关闭后停止心跳、轮询、Cookie 同步并清除 30s `alarms` 保活，状态显示「已暂停」，不产生任何 bridge 请求；重新打开立即心跳并恢复。手动关注采集（获取本页/全部）不受影响。
+  - 服务端无需改动：仍按 40 秒心跳有效期判断连接；空闲心跳 25s 在有效期内。关闭后约 40 秒设置卡自然显示未连接。
+- **验证**：
+  - `tools/test_bridge_idle.py`（真实 Chromium 加载真实扩展 + 隔离本地 stub，不碰真实 8788）：**13 PASS / 0 FAIL**——开关默认开、已连接、提示含「空闲每 8 秒」；空闲 13s 轮询 1 次、心跳 0 次；关闭后 6s 内 0 个 bridge 请求；重开后恢复连接且轮询恢复；无 JS 异常。
+  - 语法：`chrome --headless --dump-dom` 所用 Chromium 的 JS parser 校验 `bridge.js`/`popup_bridge.js` 通过；扩展 1.2.0 重载后桥保持 connected。
+- **使用**：扩展弹窗顶部开关可随时暂停采集桥；空闲时每 8 秒最多一次轻量轮询、每 25 秒一次心跳，不再有固定 2 秒轮询。

@@ -1363,6 +1363,7 @@ main {
 }
 .bridge-dot.is-on { background: var(--ok); box-shadow: 0 0 0 3px rgba(88, 201, 138, 0.16); }
 .bridge-dot.is-warn { background: var(--warn); }
+.bridge-dot.is-off { background: #64748b; }
 .bridge-copy {
   flex: 1 1 auto;
   min-width: 0;
@@ -1372,3 +1373,51 @@ main {
 }
 .bridge-copy strong { font-size: 12px; font-weight: 600; color: var(--text); }
 .bridge-copy span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bridge-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 18px;
+  cursor: pointer;
+}
+.bridge-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+.bridge-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.28);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.bridge-slider::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #e2e8f0;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+.bridge-switch input:checked + .bridge-slider {
+  background: rgba(88, 201, 138, 0.34);
+  border-color: rgba(88, 201, 138, 0.62);
+}
+.bridge-switch input:checked + .bridge-slider::after {
+  transform: translateX(12px);
+  background: #7ee2ad;
+}
+.bridge-switch input:focus-visible + .bridge-slider {
+  outline: 2px solid rgba(124, 156, 255, 0.75);
+  outline-offset: 2px;
+}
