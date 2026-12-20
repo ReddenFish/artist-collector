@@ -4388,6 +4388,16 @@ class CrawlerManager:
                 entry.pop("eagle_error", None)
                 entry.pop("eagle_last_retry", None)
                 entry.pop("eagle_deferred", None)
+            # 所有本地缓存都已补入库后，更新全局 Eagle 提示，避免界面一直显示“正在后台入库”。
+            still_pending = any(
+                isinstance(item, dict) and item.get("eagle_pending") and to_int(item.get("count"), 0) > 0
+                for item in (self._state.get("results") or {}).values()
+            )
+            if not still_pending:
+                self._state["eagle"] = {
+                    "triggered": False,
+                    "message": "本地缓存已补入 Eagle；Eagle 同步将在下次计划检查时执行。",
+                }
             self._save_locked()
         return pending_count == 0
 
